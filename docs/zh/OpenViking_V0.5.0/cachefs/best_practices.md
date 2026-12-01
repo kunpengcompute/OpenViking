@@ -68,13 +68,18 @@ git -C "$BENCH_ROOT/OpenViking" diff --stat
 python3 -m venv "$BENCH_ROOT/venv"
 source "$BENCH_ROOT/venv/bin/activate"
 python -m pip install -U pip
-OV_REQUIRE_RAGFS_BUILD=1 python -m pip install -v -e "$BENCH_ROOT/OpenViking"
-python -m pip install 'locust>=2,<3'
+# setup.py 使用当前解释器调用 python -m maturin，先在本 venv 中安装。
+python -m pip install 'maturin>=1,<2'
+OV_REQUIRE_RAGFS_BUILD=1 python -m pip install -v -e "$BENCH_ROOT/OpenViking[local-embed]"
+python -m pip install 'locust>=2,<3' prometheus_client
+python -c 'import maturin, llama_cpp, prometheus_client; print("依赖导入成功")'
 
 openviking-server init
 ```
 
 确认打印的 HEAD 与上述基线 commit 一致。按初始化提示完成模型等基础配置，保存基线 commit、补丁文件及其 SHA-256；两组测试使用相同补丁和构建。源码安装会重新编译 Rust binding，默认包含 S3 和 CacheFS 所需的 `s3`、`ragfs/cache` 特性；`OV_REQUIRE_RAGFS_BUILD=1` 要求 binding 构建成功，不能只替换 Python 文件而保留旧 binding，也不要设置 `OV_SKIP_RAGFS_BUILD=1`。应用补丁不会自动修改配置，仍需按第 3 节启用缓存。
+
+`[local-embed]` 安装本地 embedding 所需的 `llama-cpp-python`；仅安装 editable 主包不会带上此依赖。`prometheus_client` 用于配套指标探针及缓存验收，须安装在运行探针的同一 venv 中。上述导入检查通过后，再准备模型文件；不要把安装完成当作模型已就绪。
 
 ### 2.3 本地部署 MinIO（选择 S3 后端时）
 
@@ -123,13 +128,54 @@ PY
 
 容器名或端口已被占用时使用独立名称和端口，并同步调整第 3 节的 endpoint。MinIO 管理界面地址为 `http://127.0.0.1:9001`；正式文件数据后续通过 OpenViking API 写入，避免直接修改对象导致缓存失效机制被绕过。
 
+### 2.4 预置本地 embedding 模型
+
+v0.5.0 未显式配置 embedding 时，默认使用本地 `bge-small-zh-v1.5-f16`（512 维）。除 `llama-cpp-python` 外，还需要 GGUF 模型文件。启动服务前，以运行 OpenViking 的同一系统用户执行：
+
+```bash
+export EMBEDDING_MODEL_DIR="$HOME/.cache/openviking/models"
+export EMBEDDING_MODEL_FILE="$EMBEDDING_MODEL_DIR/bge-small-zh-v1.5-f16.gguf"
+mkdir -p "$EMBEDDING_MODEL_DIR"
+if [ ! -s "$EMBEDDING_MODEL_FILE" ]; then
+  curl -fL --retry 3 \
+    'https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/main/bge-small-zh-v1.5-f16.gguf?download=true' \
+    -o "$EMBEDDING_MODEL_FILE.part" && mv "$EMBEDDING_MODEL_FILE.part" "$EMBEDDING_MODEL_FILE"
+fi
+test -s "$EMBEDDING_MODEL_FILE"
+sha256sum "$EMBEDDING_MODEL_FILE"
+python - <<'PY'
+import os
+from openviking.models.embedder.local_embedders import LocalDenseEmbedder
+
+embedder = LocalDenseEmbedder(model_path=os.environ["EMBEDDING_MODEL_FILE"])
+try:
+    vector = embedder.embed("缓存测试").dense_vector
+    assert len(vector) == 512, len(vector)
+    print("本地 embedding 就绪：512 维")
+finally:
+    embedder.close()
+PY
+```
+
+无法联网时，在可联网机器下载同一文件，校验传输前后的 SHA-256 后复制到上述路径，并确认服务用户可读。文件已存在时实现会跳过下载；文件损坏或模型加载失败时，应重新获取并通过上面的实际 embedding 检查。第 3 节的 `model_path` 填写此文件的绝对路径，JSON 中不能写 `$HOME` 或 `$EMBEDDING_MODEL_FILE`。
+
+已有可用远程 embedding 服务时，可以保留其显式 provider、模型、地址、凭据和维度配置，跳过本地模型预置。两组必须使用相同的 embedding 配置。批量写入仍可能触发摘要和向量处理，VLM 服务也需按初始化提示配置并确认可用。
+
 ## 3. 如何配置
 
-在生成的 `~/.openviking/ov.conf` 中合并下面的配置，保留已有模型配置。将 `<...>` 替换为实际值，JSON 不会自动展开 shell 环境变量。`workspace` 填写上一步创建的本地数据目录的绝对路径，避免更换启动目录后读到另一份数据。
+在生成的 `~/.openviking/ov.conf` 中合并下面的配置，保留已有 VLM 配置。示例显式使用第 2.4 节的本地 embedding；使用远程 embedding 时保留自己的完整配置。将 `<...>` 替换为实际值，JSON 不会自动展开 shell 环境变量。`workspace` 填写上一步创建的本地数据目录的绝对路径，避免更换启动目录后读到另一份数据。
 
 ```json
 {
   "service_name": "ov-cache-bench",
+  "embedding": {
+    "dense": {
+      "provider": "local",
+      "model": "bge-small-zh-v1.5-f16",
+      "dimension": 512,
+      "model_path": "<第2.4节GGUF模型文件的绝对路径>"
+    }
+  },
   "server": {
     "host": "127.0.0.1",
     "port": 1933,
@@ -219,7 +265,21 @@ openviking-server --config ~/.openviking/ov.conf
 
 ### 4.1 准备脚本与数据
 
-准备配套目录中的 `dataset.py`、`locust_cache.py` 和 `summarize.py`。后续命令都在运行 OpenViking 的本机 venv 内执行：
+准备配套目录中的 `dataset.py`、`locust_cache.py` 和 `summarize.py`；这三个压测脚本需单独准备，当前交付仓库不包含它们。先将配套 `dataset.py` 的 `fill()` 中调用 `/api/v1/content/batch-write` 的请求改为以下形式，保留其余生成数据、重试和写入结果检查逻辑：
+
+```python
+result = api(host, key, "POST", "/api/v1/content/batch-write", body={
+    "root_uri": f"{root}/d{directory:02d}/",
+    "operations": operations,
+    "wait": False,
+})
+```
+
+v0.5.0 的 `BatchWriteRequest` 禁止额外字段，仅接受 `root_uri`、`operations`、`wait`、`timeout` 和 `telemetry`。移除旧脚本中的 `defer_processing`，也不要加入 `skip_conflicts`，否则会返回 HTTP 400 `INVALID_ARGUMENT`。`operations` 中每项使用 `uri`、`mode` 及 `content` / `content_base64` 二选一；数据填充保持 `mode="upsert"`。
+
+`wait=False` 在文件写入及后台处理入队后返回，不等待语义和向量处理完成；它不禁用模型调用，也不等同于跳过处理。仅删除 `defer_processing` 而保留 `wait=True` 会同步等待后台刷新，模型不可用时仍可能超时。应先完成第 2 节的依赖、模型和服务检查，再用独立 URI 运行小数据集的 manifest、fill 和 verify，确认无 HTTP 400、写入结果完整且内容校验通过，再填充正式数据集。
+
+后续命令都在运行 OpenViking 的本机 venv 内执行：
 
 ```bash
 export BENCH_SCRIPTS='<上述脚本所在目录>'
@@ -235,6 +295,8 @@ python "$BENCH_SCRIPTS/dataset.py" verify --root-uri "$DATASET_ROOT_URI" --host 
 ```
 
 正式数据集为 **10 万个 1 KiB 文件，分布在 25 个目录，每目录 4000 个数据文件**。脚本通过 OpenViking API 填充并校验，由选定的 LocalFS 或 MinIO 保存；不要手工向数据目录或 bucket 写文件。第一次使用时可先把三个命令都改成 `--files 100 --per-dir 100`，用独立根 URI 跑通，再准备正式数据集。
+
+`fill` 返回和 `verify` 通过只证明文件写入及所查内容正确，不代表后台语义/向量任务完成。进入第 4.2 节前，检查后台队列及服务日志，确认处理完成、没有模型错误或失败任务；避免把数据准备阶段的后台负载混入缓存性能窗口。修改模型配置后重启服务，并重新确认就绪。
 
 ### 4.2 先测 cache off，再测 cache on
 
