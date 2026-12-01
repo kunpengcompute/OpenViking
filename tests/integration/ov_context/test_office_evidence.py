@@ -2,10 +2,127 @@
 # SPDX-License-Identifier: AGPL-3.0
 """Capture original revisions and export evidence without synthesizing grades."""
 
+import asyncio
 import hashlib
+import io
+import json
+import sys
 
+from benchmark.office.suites import run as office_runner
 from benchmark.office.suites.common.audit import RunAudit
 from benchmark.office.suites.common.evidence import export_evidence
+
+
+async def test_mail_runner_shares_h_memory_and_audits_each_workspace(
+    resilient_chat, tmp_path, monkeypatch
+):
+    client, runtime, ov = resilient_chat
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setenv("OV_BENCHMARK_REGISTRY", str(registry))
+    for phase, workspace in (("H", "mail-history"), ("Q", "mail-query")):
+        (registry / f"{workspace}.json").write_text(
+            json.dumps(
+                {
+                    "namespace": workspace,
+                    "case": "office",
+                    "task_case": "mail",
+                    "task_phase": phase,
+                    "task_version": "fixture",
+                    "mail_ready": True,
+                    "anchor": "2026-11-01T09:00+08:00",
+                    "employee": {"number": "100001", "name": "Test", "department": "Test"},
+                }
+            )
+        )
+
+    memory_text = "Read the message content separately from its subject."
+    memory_pool = {}
+    ov.recalled = []
+
+    async def ov_response(request):
+        identity = tuple(
+            request.headers[name]
+            for name in ("x-openviking-account", "x-openviking-user", "x-openviking-actor-peer")
+        )
+        path = request.url.path
+        if path.endswith("/commit"):
+            memory_pool[identity] = [
+                {**ov.memory, "abstract": memory_text, "overview": memory_text}
+            ]
+        if path.startswith("/api/v1/search/"):
+            ov.recalled = memory_pool.get(identity, [])
+
+    ov.fault = ov_response
+    loop = asyncio.get_running_loop()
+
+    def urlopen(request, timeout):
+        response = asyncio.run_coroutine_threadsafe(
+            client.request(
+                request.get_method(),
+                request.full_url,
+                headers=request.headers,
+                content=request.data,
+            ),
+            loop,
+        ).result(timeout=10)
+        response.raise_for_status()
+        return io.BytesIO(response.content)
+
+    monkeypatch.setattr(office_runner.urllib.request, "urlopen", urlopen)
+
+    async def run_case(phase, workspace, mode):
+        output = tmp_path / phase
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "office-run",
+                "--case",
+                "mail",
+                "--phase",
+                phase,
+                "--workspace",
+                workspace,
+                "--user",
+                "mail-seed",
+                "--mode",
+                mode,
+                "--registry",
+                str(registry),
+                "--output",
+                str(output),
+                "--chat-url",
+                str(client.base_url),
+            ],
+        )
+        await asyncio.to_thread(office_runner.main)
+        (folder,) = output.iterdir()
+        session = json.loads((folder / "session.json").read_text())
+        evidence = json.loads((folder / "evidence.json").read_text())
+        assert session["user_id"] == "mail-seed"
+        assert session["workspace"] == workspace
+        assert runtime.store.get(session["session_id"]).workspace == workspace
+        assert evidence["phase"] == phase
+        assert evidence["manifest"]["reference"]["workspace"] == workspace
+        return session["session_id"], json.loads((folder / "trace.json").read_text())
+
+    h_session, _ = await run_case("H", "mail-history", "current")
+    receipt = await client.post(f"/api/sessions/{h_session}/memory")
+    assert receipt.status_code == 200 and receipt.json()["task_id"] is not None
+    status = await client.get(f"/api/sessions/{h_session}/memory")
+    assert status.json()["status"] == "completed"
+
+    q_session, trace = await run_case("Q", "mail-query", "ordinary")
+    assert h_session != q_session
+    first_input = next(
+        event["data"] for event in trace["events"] if event["event"] == "model_input"
+    )
+    user_message = next(
+        message for message in first_input["messages"] if message["type"] == "human"
+    )
+    assert "[参考记忆]" in user_message["content"]
+    assert memory_text in user_message["content"]
 
 
 def test_document_revisions_remain_immutable_and_export_does_not_grade(tmp_path):

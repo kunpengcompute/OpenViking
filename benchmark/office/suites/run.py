@@ -33,11 +33,12 @@ def main():
     parser.add_argument("--case", required=True, choices=CASES)
     parser.add_argument("--phase", choices=PHASES, help="Defaults to the prepared workspace phase")
     parser.add_argument("--workspace", required=True)
+    parser.add_argument("--user", help="OV memory user shared by H and Q (defaults to workspace)")
     parser.add_argument("--registry", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=RESULT_ROOT / "office/cases")
     parser.add_argument("--chat-url", default="http://127.0.0.1:19448")
     parser.add_argument("--page-url", default="http://127.0.0.1:19482")
-    parser.add_argument("--mode", choices=["baseline", "current"], default="baseline")
+    parser.add_argument("--mode", choices=["baseline", "current", "ordinary"], default="baseline")
     args = parser.parse_args()
     from benchmark.office.cases.portal.app import OfficePortal
 
@@ -73,10 +74,12 @@ def main():
         "最终交付文件放到本轮output/目录；所有业务账号凭据均由测试平台管理。"
     )
     execution.update(mode=args.mode, system_prompt=context)
+    user_id = args.user if args.user is not None else args.workspace
     with api(
         "/api/sessions",
         {
-            "user_id": args.workspace,
+            "user_id": user_id,
+            "workspace": args.workspace,
             "agent_id": "office-" + args.case + "-agent",
             "experiment_id": f"office-auto--{args.case}--{phase}",
             "execution": execution,
@@ -94,6 +97,7 @@ def main():
                 "task_template": f"benchmark/office/tasks/{args.case}/{phase}.md",
                 "query_sha256": hashlib.sha256(query.encode()).hexdigest(),
                 "workspace": args.workspace,
+                "user_id": user_id,
                 "mode": args.mode,
                 "session_id": sid,
                 "entry": entry,

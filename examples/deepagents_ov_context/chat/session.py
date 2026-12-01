@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from benchmark.office.cases.page_layer import NAMESPACE
 from examples.deepagents_ov_context.chat.environments import EnvironmentBinding
 from examples.deepagents_ov_context.chat.history import RunHistory, RunStatistics
 from examples.deepagents_ov_context.chat.profiles import ExecutionProfile
@@ -32,6 +33,7 @@ class NewSession(BaseModel):
     agent_id: str = Field(default="chat-agent", min_length=1, max_length=100)
     environment_id: str = Field(default="daily", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     experiment_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_.-]{1,100}$")
+    workspace: str | None = Field(default=None, pattern=rf"^{NAMESPACE.pattern}$")
     execution: ExecutionProfile = Field(default_factory=ExecutionProfile)
 
     @field_validator("user_id", "agent_id")
@@ -71,6 +73,7 @@ class SessionInfo(BaseModel):
     memory_commit_unknown: bool = False
     environment_id: str = Field(default="daily", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     experiment_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_.-]{1,100}$")
+    workspace: str | None = None
     execution: ExecutionProfile = Field(default_factory=ExecutionProfile)
     config_snapshot: SessionConfigSnapshot | None = None
 
