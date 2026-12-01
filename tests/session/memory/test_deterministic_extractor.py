@@ -83,6 +83,61 @@ async def test_non_occurrences_are_not_events(setup_extractor, text):
 
 
 @pytest.mark.asyncio
+async def test_chinese_completed_health_and_move_events(setup_extractor):
+    inputs = [
+        ("user", "[陈晨]: 三天前我去了医院复查。", "09:30:00"),
+        ("assistant", "恢复得怎么样?", "09:31:00"),
+        ("user", "[陈晨]: 医生说恢复得不错。我去年 12 月搬到了杭州。", "09:35:00"),
+        ("user", "[陈晨]: 我下周要去北京出差,还没订票。", "09:36:00"),
+        ("assistant", "需要我帮你列个清单吗?1. 预订机票 2. 预订酒店 3. 准备报销材料", "09:37:00"),
+    ]
+    messages = []
+    for i, (role, text, time) in enumerate(inputs):
+        msg = message(text, id=f"cn-{i}", role=role)
+        msg.created_at = f"2026-11-11T{time}"
+        messages.append(msg)
+    result, _ = await extract(setup_extractor, messages, {"events"})
+    assert not result.errors
+    assert len(result.upsert_operations) == 2
+    events = {op.memory_fields["event_type"]: op for op in result.upsert_operations}
+    assert set(events) == {"health", "move"}
+    for kind, source, quote, predicate in [
+        ("health", "cn-0", "三天前我去了医院复查。", "去"),
+        ("move", "cn-2", "我去年 12 月搬到了杭州。", "搬到"),
+    ]:
+        fact = events[kind].memory_fields["fact_records"][0]
+        assert fact["subject"] == "陈晨"
+        assert fact["predicate"] == predicate
+        assert fact["assertion_type"] == "fact"
+        assert fact["source_turn_ids"] == [source]
+        assert fact["source_quotes"] == {source: quote}
+        assert "/2026/11/11/" in events[kind].uris[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[陈晨]: 我下周要去医院复查。",
+        "[陈晨]: 三天前我没有去过医院复查。",
+        "[陈晨]: 三天前我去了医院复查吗？",
+        "[陈晨]: 如果三天前我去了医院复查就好了。",
+        "[陈晨]: 我下周要搬到杭州了。",
+        "[陈晨]: 我去年 12 月没有搬到过杭州。",
+        "[陈晨]: 我去年 12 月搬到了杭州吗？",
+        "[陈晨]: 如果我去年 12 月搬到了杭州就好了。",
+        "[陈晨]: 我没去过医院复查。",
+        "[陈晨]: 我没搬到过杭州。",
+        "[陈晨]: 我去了医院门口取快递。",
+    ],
+)
+async def test_chinese_non_occurrences_are_not_events(setup_extractor, text):
+    result, _ = await extract(setup_extractor, [message(text)], {"events"})
+    assert not result.errors
+    assert not result.upsert_operations
+
+
+@pytest.mark.asyncio
 async def test_disabled_types_and_self_scope(setup_extractor):
     msg = message("[Caroline]: 我昨天去了北京旅游。")
     result, _ = await extract(setup_extractor, [msg], set())

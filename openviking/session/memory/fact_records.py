@@ -79,7 +79,10 @@ def assertion_type(sentence: str) -> str:
     if re.search(r"\b(?:might|may|could|perhaps|maybe|possibly)\b|可能|也许|大概", sentence, re.I):
         return "uncertain"
     if re.search(
-        r"\b(?:not|never|cannot|[a-z]+n['’]t|no longer)\b|没有|并非|不是|未曾", sentence, re.I
+        r"\b(?:not|never|cannot|[a-z]+n['’]t|no longer)\b|没有|并非|不是|未曾"
+        r"|没(?=去|到|飞|搬|参加|见|庆祝|住院|做)",
+        sentence,
+        re.I,
     ):
         return "negation"
     if re.search(
@@ -180,8 +183,14 @@ def _without_vocative(sentence):
 def _action(sentence, speaker, inherited_subject=None, antecedent=None):
     """Resolve only explicit subjects or a unique preceding local antecedent."""
     if re.search(r"[\u4e00-\u9fff]", sentence):
+        time_prefix = (
+            r"(?:大前天|前天|昨天|今天|(?:\d+|[一二三四五六七八九十两]+)\s*天前"
+            r"|去年(?:\s*\d{1,2}\s*月)?)\s*"
+        )
+        # Time adverbs may precede the subject or sit between subject and verb.
+        sentence = re.sub(rf"^{time_prefix}", "", sentence)
         match = re.match(
-            r"^(我|我们|[\u4e00-\u9fff]{2,4}?)(?:昨天|今天|前天)?(去|到|飞|搬到|搬去|参加|见|庆祝|住院|做)(?:了|过)(.+?)[。！？]*$",
+            rf"^(我|我们|[\u4e00-\u9fff]{{2,4}}?)(?:{time_prefix})?(去|到|飞|搬到|搬去|参加|见|庆祝|住院|做)(?:了|过)(.+?)[。！？]*$",
             sentence,
         )
         if match:
