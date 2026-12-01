@@ -1,0 +1,192 @@
+{
+  "viking:sample_0:session_1": {
+    "success": true,
+    "timestamp": 1791969128,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_1",
+      "date_time": "1:56 pm on 8 May, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_2": {
+    "success": true,
+    "timestamp": 1791969558,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_2",
+      "date_time": "1:14 pm on 25 May, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_3": {
+    "success": true,
+    "timestamp": 1791970051,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_3",
+      "date_time": "7:55 pm on 9 June, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_4": {
+    "success": true,
+    "timestamp": 1791970368,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_4",
+      "date_time": "10:37 am on 27 June, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_5": {
+    "success": true,
+    "timestamp": 1791970643,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_5",
+      "date_time": "1:36 pm on 3 July, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_6": {
+    "success": true,
+    "timestamp": 1791970952,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_6",
+      "date_time": "8:18 pm on 6 July, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_7": {
+    "success": true,
+    "timestamp": 1791971401,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_7",
+      "date_time": "4:33 pm on 12 July, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_8": {
+    "success": true,
+    "timestamp": 1791972055,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_8",
+      "date_time": "1:51 pm on 15 July, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_9": {
+    "success": true,
+    "timestamp": 1791972495,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_9",
+      "date_time": "2:31 pm on 17 July, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_10": {
+    "success": true,
+    "timestamp": 1791972871,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_10",
+      "date_time": "8:56 pm on 20 July, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_11": {
+    "success": true,
+    "timestamp": 1791973164,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_11",
+      "date_time": "2:24 pm on 14 August, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_12": {
+    "success": true,
+    "timestamp": 1791973480,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_12",
+      "date_time": "1:50 pm on 17 August, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_13": {
+    "success": true,
+    "timestamp": 1791973783,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_13",
+      "date_time": "3:31 pm on 23 August, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_14": {
+    "success": true,
+    "timestamp": 1791974561,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_14",
+      "date_time": "1:33 pm on 25 August, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_15": {
+    "success": true,
+    "timestamp": 1791974976,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_15",
+      "date_time": "3:19 pm on 28 August, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_16": {
+    "success": true,
+    "timestamp": 1791975399,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_16",
+      "date_time": "12:09 am on 13 September, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_17": {
+    "success": true,
+    "timestamp": 1791975974,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_17",
+      "date_time": "10:31 am on 13 October, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_18": {
+    "success": true,
+    "timestamp": 1791976472,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_18",
+      "date_time": "6:55 pm on 20 October, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  },
+  "viking:sample_0:session_19": {
+    "success": true,
+    "timestamp": 1791976735,
+    "meta": {
+      "sample_id": "sample_0",
+      "session_key": "session_19",
+      "date_time": "9:55 am on 22 October, 2023",
+      "speakers": "Caroline & Melanie"
+    }
+  }
+}

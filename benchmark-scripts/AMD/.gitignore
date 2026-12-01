@@ -1,0 +1,8 @@
+# 首次运行 run_all.sh 生成的本地配置（含密钥，不入库）
+config/config.env
+
+# 运行数据与报告
+runtime/runs/*
+runtime/reports/*
+!runtime/runs/.gitkeep
+!runtime/reports/.gitkeep

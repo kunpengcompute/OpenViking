@@ -1,0 +1,48 @@
+# OpenViking v0.5.0 benchmark image — opt4 gated variant (x86_64).
+# Same build recipe as this directory's Dockerfile, plus the same optimization
+# switch that the aarch64 Dockerfile.opt4 uses. _kunpeng_opt.enabled() also
+# checks the CPU architecture, so on x86_64 all optimizations stay off: this
+# image exists to verify that the optimizations only take effect on ARM.
+FROM python:3.13-slim
+
+ARG PIP_INDEX_URL=https://repo.huaweicloud.com/repository/pypi/simple
+
+# 与 aarch64 Dockerfile.opt4 保持一致的显式开关；x86 上仍被架构判定挡住。
+ENV OPENVIKING_KUNPENG_OPT=1 \
+    OPENVIKING_PROMPT_SCHEMA_CACHE=1 \
+    OPENVIKING_READ_FAST_JSON=1 \
+    OPENVIKING_CONTENT_CACHE_TTL=600 \
+    OPENVIKING_ACL_ENABLED_CACHE=1 \
+    OPENVIKING_ACL_ENABLED_CACHE_TTL=3
+
+COPY requirements.lock /opt/ov-test/requirements.lock
+COPY wheel/ /opt/ov-test/wheel/
+COPY overlay_opt/ /opt/ov-test/overlay/
+COPY kit/ /opt/ov-test/x86_test/kit
+COPY container_run.sh /usr/local/bin/container_run.sh
+RUN chmod +x /usr/local/bin/container_run.sh
+
+RUN python3 -m venv /opt/ov-test/x86_test/envs/sweep \
+ && /opt/ov-test/x86_test/envs/sweep/bin/pip install --no-cache-dir \
+        --index-url "${PIP_INDEX_URL}" \
+        -r /opt/ov-test/requirements.lock \
+ && /opt/ov-test/x86_test/envs/sweep/bin/pip install --no-cache-dir --no-deps \
+        /opt/ov-test/wheel/openviking-*.whl
+
+RUN /opt/ov-test/x86_test/envs/sweep/bin/python - <<'PY'
+import shutil
+from pathlib import Path
+overlay = Path("/opt/ov-test/overlay/openviking")
+site = Path("/opt/ov-test/x86_test/envs/sweep/lib/python3.13/site-packages")
+target = site / "openviking"
+count = 0
+for path in sorted(overlay.rglob("*.py")):
+    dest = target / path.relative_to(overlay)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, dest)
+    count += 1
+print(f"overlaid {count} gated files")
+PY
+ENV PYTHONUNBUFFERED=1
+RUN /opt/ov-test/x86_test/envs/sweep/bin/python -c "import openviking; print('openviking', openviking.__version__); import openviking._kunpeng_opt, openviking.server.bootstrap, openviking.storage.viking_fs._read_cache; print('import-ok')" \
+    && mkdir -p /run_root
