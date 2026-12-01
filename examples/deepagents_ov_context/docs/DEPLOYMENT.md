@@ -569,15 +569,29 @@ done
 
 测试输出默认保存到仓库 `result/office/`，通过 `--output` 可指定新目录。容器将宿主机 `$OV_DEPLOY_HOME/result/` 挂载到 `/opt/openviking/result/`，容器重建后保留结果。
 
-三个案例使用同一 Chat HTTP/SSE 执行脚本，从 `benchmark/office/tasks/{case}/{phase}.md` 读取提示词并填入入口和工作区；`--phase` 与准备工作区的阶段一致。例如：
+三个案例使用同一 Chat HTTP/SSE 执行脚本，从 `benchmark/office/tasks/{case}/{phase}.md` 读取提示词并填入入口和工作区。`--phase` 与准备工作区的阶段一致。H 和普通记忆 Q 使用相同的 `--user`，每轮使用各自的 `--workspace`。每批对照使用新的记忆用户。以下以已准备的 `schedule-h`、`schedule-q` 为例。
 
 ```bash
 bash examples/deepagents_ov_context/scripts/container.sh cases python -m \
   benchmark.office.suites.run \
-  --case schedule --phase H --workspace schedule-h --registry /data/cases/registry \
+  --case schedule --phase H --workspace schedule-h --user schedule-batch1 \
+  --registry /data/cases/registry \
   --chat-url http://127.0.0.1:1934 --page-url http://127.0.0.1:19482 \
   --mode current
 ```
+
+在 Chat 确认 H 执行结果符合验收要求。若 H 尚未提取记忆，使用「提取记忆」提交 H 会话。确认 H 已生成记忆后执行普通记忆 Q。
+
+```bash
+bash examples/deepagents_ov_context/scripts/container.sh cases python -m \
+  benchmark.office.suites.run \
+  --case schedule --phase Q --workspace schedule-q --user schedule-batch1 \
+  --registry /data/cases/registry \
+  --chat-url http://127.0.0.1:1934 --page-url http://127.0.0.1:19482 \
+  --mode ordinary
+```
+
+在 Q 的 `trace.json` 中核对首个模型输入包含 H 产出的记忆，并在 `evidence.json` 的 `manifest.reference.workspace` 中核对本轮工作区。重复测试时为每个 Q 准备独立工作区。
 
 手工在 Chat 页面执行时，用同一入口打印任务后复制：
 
@@ -587,7 +601,7 @@ bash examples/deepagents_ov_context/scripts/container.sh cases python -m \
   --page-url http://127.0.0.1:19482
 ```
 
-`current` 使用 OV，`baseline` 使用原生方案。修改部署端口后，同步调整 `--chat-url`。保存操作后快照：
+`current` 使用 OV 常规配置，`ordinary` 使用普通记忆，`baseline` 使用原生方案。修改部署端口后，同步调整 `--chat-url`。保存操作后快照：
 
 ```bash
 bash examples/deepagents_ov_context/scripts/container.sh cases case-data inventory \

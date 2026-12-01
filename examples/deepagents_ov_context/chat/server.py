@@ -1564,6 +1564,7 @@ def create_app(settings: ChatSettings) -> FastAPI:
             account_id=environment.account_id,
             environment_id=environment.id,
             experiment_id=body.experiment_id,
+            workspace=body.workspace,
             user_id=body.user_id,
             agent_id=body.agent_id,
             created_at=time.time(),

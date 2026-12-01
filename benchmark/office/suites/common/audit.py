@@ -167,19 +167,20 @@ def create_audit(data_dir: Path, session, run) -> RunAudit | None:
         from benchmark.office.cases.timesheet.data import inventory as worklogs
 
         registry = Path(os.environ.get("OV_BENCHMARK_REGISTRY", data_dir.parent / "cases/registry"))
-        config = OfficePortal(registry).config(session.user_id)
+        workspace = session.workspace or session.user_id
+        config = OfficePortal(registry).config(workspace)
         if config.get("task_case") != case or config.get("task_phase") != phase:
             raise ValueError("Benchmark Session and prepared workspace differ")
-        reference = {"registry": str(registry), "workspace": session.user_id}
+        reference = {"registry": str(registry), "workspace": workspace}
         if case == "timesheet":
-            reference["before"] = worklogs(registry, session.user_id)
+            reference["before"] = worklogs(registry, workspace)
         if case == "schedule":
             from benchmark.office.cases.schedule.resource_six_case import prepare
 
             # Derive the frozen targets in a disposable fixture; never modify the live workspace.
             with tempfile.TemporaryDirectory(prefix="office-targets-") as temp:
                 target = prepare(Path(temp), "reference")
-            before = calendar(registry, session.user_id)
+            before = calendar(registry, workspace)
             target.update(before=before, resources_before=before["resources"])
             reference["calendar"] = target
     audit = RunAudit(
