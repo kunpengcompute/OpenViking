@@ -125,7 +125,7 @@ _EVENT_VERB_PATTERNS: Dict[str, List[re.Pattern]] = {
         ),
     ],
     "health": [
-        re.compile(r"(生病|住院|感冒|发烧|手术|体检|不舒服)"),
+        re.compile(r"(生病|住院|感冒|发烧|手术|体检|复查|不舒服)"),
         re.compile(
             r"\b(?:sick|hospital|flu|cold|surgery|surger\w*|checkup|not\s+feeling\s+well)\b"
         ),
