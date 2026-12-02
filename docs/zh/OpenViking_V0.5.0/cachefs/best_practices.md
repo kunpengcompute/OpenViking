@@ -2,7 +2,7 @@
 
 这份最佳实践介绍如何从 OpenViking **v0.5.0 官方基线**应用 CacheFS 特性补丁，开启 Redis 文件与查询缓存，并做一次缓存开启前后的性能对比。后端可以选择 LocalFS（本地文件系统），也可以使用本机部署的 MinIO。先在测试环境跑通，再应用到实际业务。
 
-## 1. 特性简介
+## 特性简介
 
 Agent 记忆系统会反复读取小文件、摘要和目录。缓存层把这些可重复使用的数据放到 Redis，减少重复访问后端存储的开销。
 
@@ -18,7 +18,7 @@ Agent 记忆系统会反复读取小文件、摘要和目录。缓存层把这�
 
 这些缓存只在 `storage.agfs.cachefs.backend=cache` 且顶层 CacheRuntime 配置有效时启用。查询缓存未命中时执行原查询流程；`cached_traversal` 仍可能命中文件或目录缓存，不等于每次都直接访问存储后端。缓存不作为事实数据源，返回内容仍需满足原有权限和一致性检查。
 
-## 2. 部署示例
+## 部署示例
 
 入门时使用一台机器即可：本机运行 OpenViking、Locust 和 Redis，后端二选一。使用 MinIO 时，MinIO 也部署在本机，通过 S3 API 访问本地持久化目录。
 
@@ -28,7 +28,7 @@ Locust -> OpenViking -> 文件系统缓存 -> Redis（缓存数据）
                                   或 S3FS -> MinIO（本机对象存储，原始数据）
 ```
 
-### 2.1 启动 Redis
+### 启动 Redis
 
 安装 Docker 后，在独立测试环境执行。以下密码和镜像版本应按实际环境设置，示例只允许本机连接 Redis。
 
@@ -45,7 +45,7 @@ docker run -d --name ov-cache-redis -p 127.0.0.1:6379:6379 \
 
 已有同名容器或端口被占用时，换用本轮独立名称和端口。也可以使用已有 Redis；如果部署在其他机器上，需要调整 Redis 监听地址、网络访问和后文的连接地址。
 
-### 2.2 从 v0.5.0 基线应用补丁并安装
+### 从 v0.5.0 基线应用补丁并安装
 
 准备 Python 3.11+、Git、Rust/Cargo（至少 1.91.1）、CMake 和 C/C++ 构建工具。特性补丁位于本交付仓库的 [patches/OpenViking_V0.5.0/cachefs-query-cache.patch](../../../../patches/OpenViking_V0.5.0/cachefs-query-cache.patch)，对应 [PR #20](https://gitcode.com/boostkit/OpenViking/pull/20) 的 CacheFS 修改，源提交为 `0c7153840f625305486092a05d522b76a610bf23`。
 
@@ -81,7 +81,7 @@ openviking-server init
 
 `[local-embed]` 安装本地 embedding 所需的 `llama-cpp-python`；仅安装 editable 主包不会带上此依赖。`prometheus_client` 用于配套指标探针及缓存验收，须安装在运行探针的同一 venv 中。上述导入检查通过后，再准备模型文件；不要把安装完成当作模型已就绪。
 
-### 2.3 本地部署 MinIO（选择 S3 后端时）
+### 本地部署 MinIO（选择 S3 后端时）
 
 选择 LocalFS 时跳过本节。以下示例使用单机 MinIO，API 和管理端口只绑定 loopback，数据保存到本地目录。镜像与测试实例独立，MinIO 凭据至少使用 8 位随机密码，不复用业务凭据：
 
@@ -128,7 +128,7 @@ PY
 
 容器名或端口已被占用时使用独立名称和端口，并同步调整第 3 节的 endpoint。MinIO 管理界面地址为 `http://127.0.0.1:9001`；正式文件数据后续通过 OpenViking API 写入，避免直接修改对象导致缓存失效机制被绕过。
 
-### 2.4 预置本地 embedding 模型
+### 预置本地 embedding 模型
 
 v0.5.0 未显式配置 embedding 时，默认使用本地 `bge-small-zh-v1.5-f16`（512 维）。除 `llama-cpp-python` 外，还需要 GGUF 模型文件。启动服务前，以运行 OpenViking 的同一系统用户执行：
 
@@ -161,7 +161,7 @@ PY
 
 已有可用远程 embedding 服务时，可以保留其显式 provider、模型、地址、凭据和维度配置，跳过本地模型预置。两组必须使用相同的 embedding 配置。批量写入仍可能触发摘要和向量处理，VLM 服务也需按初始化提示配置并确认可用。
 
-## 3. 如何配置
+## 如何配置
 
 在生成的 `~/.openviking/ov.conf` 中合并下面的配置，保留已有 VLM 配置。示例显式使用第 2.4 节的本地 embedding；使用远程 embedding 时保留自己的完整配置。将 `<...>` 替换为实际值，JSON 不会自动展开 shell 环境变量。`workspace` 填写上一步创建的本地数据目录的绝对路径，避免更换启动目录后读到另一份数据。
 
@@ -261,9 +261,9 @@ openviking-server --config ~/.openviking/ov.conf
 
 在另一个终端激活同一 venv、设置相同环境变量，执行 `curl -fsS "$OV_HOST/ready"`。服务就绪后再测试；存储连接或模型初始化失败时先检查服务日志。
 
-## 4. 如何做性能测试
+## 如何做性能测试
 
-### 4.1 准备脚本与数据
+### 准备脚本与数据
 
 准备配套目录中的 `dataset.py`、`locust_cache.py` 和 `summarize.py`；这三个压测脚本需单独准备，当前交付仓库不包含它们。先将配套 `dataset.py` 的 `fill()` 中调用 `/api/v1/content/batch-write` 的请求改为以下形式，保留其余生成数据、重试和写入结果检查逻辑：
 
@@ -298,7 +298,7 @@ python "$BENCH_SCRIPTS/dataset.py" verify --root-uri "$DATASET_ROOT_URI" --host 
 
 `fill` 返回和 `verify` 通过只证明文件写入及所查内容正确，不代表后台语义/向量任务完成。进入第 4.2 节前，检查后台队列及服务日志，确认处理完成、没有模型错误或失败任务；避免把数据准备阶段的后台负载混入缓存性能窗口。修改模型配置后重启服务，并重新确认就绪。
 
-### 4.2 先测 cache off，再测 cache on
+### 先测 cache off，再测 cache on
 
 | Workload | 测试内容 |
 | --- | --- |
@@ -346,7 +346,7 @@ locust -f "$BENCH_SCRIPTS/locust_cache.py" --headless -u 1 -r 1 --host "$OV_HOST
 
 预热命令会在清单读完后退出。检查预热失败数为 0、read 数为 100000、ls 数为 25，再进入正式窗口；预热数据不参与 A/B 汇总，也不要在预热后重启服务。
 
-### 4.3 看结果和缓存指标
+### 看结果和缓存指标
 
 跑齐 **5 workload × 3 并发 × 2 模式 = 30 组**结果后汇总：
 
