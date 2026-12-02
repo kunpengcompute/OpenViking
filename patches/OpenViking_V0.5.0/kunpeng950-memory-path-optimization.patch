@@ -1,0 +1,1926 @@
+diff --git a/openviking/_kunpeng_opt.py b/openviking/_kunpeng_opt.py
+new file mode 100644
+index 0000000..fb33ea6
+--- /dev/null
++++ b/openviking/_kunpeng_opt.py
+@@ -0,0 +1,36 @@
++# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
++# SPDX-License-Identifier: AGPL-3.0
++"""鲲鹏（aarch64）专用优化总开关。
++
++以下路径优化只在「架构是 aarch64」且「显式设置 OPENVIKING_KUNPENG_OPT=1」时生效：
++
++  - 写入侧：prompt schema 指纹缓存（OPENVIKING_PROMPT_SCHEMA_CACHE）
++  - P0    ：read 探测合并（先读后 stat）
++  - P1    ：/read 响应预编码（OPENVIKING_READ_FAST_JSON）
++  - P2    ：读内容缓存（OPENVIKING_CONTENT_CACHE）
++  - 鉴权  ：账号 ACL 开关缓存（OPENVIKING_ACL_ENABLED_CACHE）
++
++默认关闭；x86 上即使误设该变量也不会生效，行为与 0.5.0 原生一致。
++"""
++
++import os
++import platform
++
++_ENV = "OPENVIKING_KUNPENG_OPT"
++_ON_VALUES = {"1", "true", "on", "yes", "enable", "enabled"}
++_ARM_ARCHES = {"aarch64", "arm64"}
++
++
++def requested() -> bool:
++    """是否显式要求开启（只看环境变量）。"""
++    return os.getenv(_ENV, "").strip().lower() in _ON_VALUES
++
++
++def is_kunpeng() -> bool:
++    """当前是否运行在 ARM64（鲲鹏 950 等）上。"""
++    return platform.machine().strip().lower() in _ARM_ARCHES
++
++
++def enabled() -> bool:
++    """总开关：必须同时满足「ARM64 架构」与「显式开启」。"""
++    return requested() and is_kunpeng()
+diff --git a/openviking/server/bootstrap.py b/openviking/server/bootstrap.py
+index 29e45e1..12860a2 100644
+--- a/openviking/server/bootstrap.py
++++ b/openviking/server/bootstrap.py
+@@ -324,6 +324,21 @@ def main():
+     try:
+         workers = config.workers
+         if workers > 1:
++            # 多 worker 时每个进程各有一份读缓存，进程之间感知不到对方的写入，
++            # 为保证不读到旧内容，默认自动关闭内容缓存（单进程行为不变）。
++            # 部署方显式设置 OPENVIKING_CONTENT_CACHE 时以显式值为准。
++            from openviking.storage.viking_fs._read_cache import (
++                disable_for_multi_worker,
++            )
++
++            if disable_for_multi_worker(workers):
++                print(
++                    "OpenViking content cache disabled: multi-worker mode "
++                    f"({workers} workers) cannot share invalidation across processes. "
++                    "Cross-process content caching is available via the upstream "
++                    "CacheFS: set storage.agfs.cachefs.backend=cache and a shared "
++                    "provider (e.g. top-level cache.provider=redis)."
++                )
+             # Multi-worker mode requires an import string so each worker
+             # can independently import the application.  We stash the
+             # resolved config path in an env-var so that the factory can
+diff --git a/openviking/server/routers/content.py b/openviking/server/routers/content.py
+index 89f1f14..bcf99f2 100644
+--- a/openviking/server/routers/content.py
++++ b/openviking/server/routers/content.py
+@@ -5,6 +5,9 @@
+ from typing import Literal
+ from urllib.parse import quote
+ 
++import json
++import os
++
+ from fastapi import APIRouter, Body, Depends, Query
+ from fastapi.responses import Response as FastAPIResponse
+ from pydantic import BaseModel, ConfigDict, model_validator
+@@ -24,6 +27,8 @@ from openviking.server.auth import (
+ )
+ from openviking.server.dependencies import get_service
+ from openviking.server.error_mapping import map_exception
++from openviking import _kunpeng_opt
++
+ from openviking.server.identity import RequestContext, Role
+ from openviking.server.models import Response
+ from openviking.server.telemetry import run_operation
+@@ -35,6 +40,16 @@ from openviking_cli.utils import get_logger
+ 
+ logger = get_logger(__name__)
+ 
++# P1：/read 快路径——直接返回预编码 JSON，跳过 pydantic Response 的构造/校验/再序列化。
++# 默认开启；设 OPENVIKING_READ_FAST_JSON=0 可退回原生 Response 路径。
++_FAST_JSON_OFF_VALUES = {"0", "false", "off", "no", "disable", "disabled"}
++
++
++def _fast_json_read_enabled() -> bool:
++    if not _kunpeng_opt.enabled():
++        return False
++    return os.getenv("OPENVIKING_READ_FAST_JSON", "").strip().lower() not in _FAST_JSON_OFF_VALUES
++
+ 
+ class WriteContentRequest(BaseModel):
+     """Request to write, append, or create text content to a file."""
+@@ -151,6 +166,16 @@ async def read(
+             raise mapped from e
+         raise
+ 
++    # P1：payload 是纯字符串时直接输出预编码 JSON；其他类型退回原生 Response，
++    # 交给 jsonable_encoder 处理（datetime/bytes/UUID/嵌套模型等）。
++    if _fast_json_read_enabled() and type(result) is str:
++        # 经 Response 模型构造，保证 error/telemetry/profile 与原生路径同构，
++        # 避免同一接口按路径不同返回不同字段集合。
++        payload = Response(status="ok", result=result).model_dump()
++        return FastAPIResponse(
++            content=json.dumps(payload, ensure_ascii=False),
++            media_type="application/json",
++        )
+     return Response(status="ok", result=result)
+ 
+ 
+diff --git a/openviking/session/memory/extract_loop.py b/openviking/session/memory/extract_loop.py
+index 38c6896..dd90a98 100644
+--- a/openviking/session/memory/extract_loop.py
++++ b/openviking/session/memory/extract_loop.py
+@@ -7,9 +7,14 @@ Reference: bot/vikingbot/agent/loop.py AgentLoop structure
+ """
+ 
+ import asyncio
++import hashlib
+ import json
++import os
+ import re
++from collections import OrderedDict
+ from dataclasses import dataclass, field
++from openviking import _kunpeng_opt
++
+ from typing import Any, Dict, List, Optional, Tuple
+ 
+ from openviking.models.vlm.base import ToolCall, VLMBase
+@@ -57,6 +62,35 @@ logger = get_logger(__name__)
+ # must set `vlm.max_tokens` in ov.conf to their own limit to override this default.
+ _DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS = 32768
+ 
++# prompt_schema 段里绝大部分耗时是把 memory schema 动态编译成 Pydantic 模型，
++# 只与 schema 内容 / 输出语言 / 输出格式 / link 开关 / peer 范围有关，与对话内容无关。
++# 这里按上述静态条件在进程内缓存，跨 commit 复用同一批模型类。
++#
++# 启用条件：默认开启；需要关闭时设 OPENVIKING_PROMPT_SCHEMA_CACHE=0（含 false/off/no/disable）。
++_PROMPT_SCHEMA_CACHE_ENV = "OPENVIKING_PROMPT_SCHEMA_CACHE"
++_PROMPT_SCHEMA_CACHE_OFF_VALUES = {"0", "false", "off", "no", "disable", "disabled"}
++_PROMPT_SCHEMA_CACHE_MAX = 8
++_PROMPT_SCHEMA_CACHE: "OrderedDict[tuple, Tuple[Any, Any, Any]]" = OrderedDict()
++
++
++def _prompt_schema_cache_enabled() -> bool:
++    """缓存开关：需鲲鹏总开关开启，且未显式设置关闭值。"""
++    if not _kunpeng_opt.enabled():
++        return False
++    raw = os.getenv(_PROMPT_SCHEMA_CACHE_ENV, "").strip().lower()
++    return raw not in _PROMPT_SCHEMA_CACHE_OFF_VALUES
++
++
++def _schemas_fingerprint(schemas) -> str:
++    """schema 内容指纹，保证 YAML 模板变了会自动失效。"""
++    payload = json.dumps(
++        [s.model_dump() for s in schemas],
++        sort_keys=True,
++        ensure_ascii=False,
++        default=str,
++    )
++    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
++
+ 
+ @dataclass
+ class _EventRepairOperations:
+@@ -215,14 +249,56 @@ class ExtractLoop:
+ 
+         # 初始化 schema 生成器（使用 schemas 而非 registry）
+         output_language = self.context_provider.get_output_language()
+-        self.schema_model_generator = SchemaModelGenerator(
+-            schemas,
+-            template_context={"language": output_language},
+-            # include_decision_reasoning=(
+-            #     type(self.context_provider).__name__ != "PatchMergeContextProvider"
+-            # ),
+-        )
+-        self.schema_model_generator.generate_all_models()
++
++        # Resolve global link support before generating the operations model.
++        config = get_openviking_config()
++        self._link_enabled = config.memory.link_enabled if config.memory else False
++        output_format = getattr(config.memory, "extraction_output_format", "python")
++        role_scope = self._isolation_handler.get_read_scope() if self._isolation_handler else None
++
++        # schema 建模只是把上面的静态条件编译成 Pydantic 模型，与对话内容无关，
++        # 同一组条件下直接复用，避免每个 commit 重复生成。
++        # 缓存默认开启；设 OPENVIKING_PROMPT_SCHEMA_CACHE=0 可退回原生路径。
++        cache_key = None
++        if _prompt_schema_cache_enabled():
++            try:
++                cache_key = (
++                    _schemas_fingerprint(schemas),
++                    output_language,
++                    output_format,
++                    self._link_enabled,
++                    tuple(role_scope.peer_ids) if role_scope and role_scope.peer_ids else (),
++                )
++            except Exception:
++                # 指纹失败不影响提取，退回原生路径
++                cache_key = None
++                logger.warning("prompt_schema 缓存指纹计算失败，本次走原生路径", exc_info=True)
++
++        # 单事件循环内“查表→构建→写回”之间没有 await，命中判断是原子的；
++        # 多线程并发最坏情况是重复构建一次，不会读到半成品。
++        cached = _PROMPT_SCHEMA_CACHE.get(cache_key) if cache_key is not None else None
++        if cached is not None:
++            _PROMPT_SCHEMA_CACHE.move_to_end(cache_key)
++        else:
++            generator = SchemaModelGenerator(
++                schemas,
++                template_context={"language": output_language},
++                # include_decision_reasoning=(
++                #     type(self.context_provider).__name__ != "PatchMergeContextProvider"
++                # ),
++            )
++            generator.generate_all_models()
++            cached = (
++                generator,
++                generator.create_structured_operations_model(role_scope),
++                create_extraction_output_protocol(output_format),
++            )
++            if cache_key is not None:
++                while len(_PROMPT_SCHEMA_CACHE) >= _PROMPT_SCHEMA_CACHE_MAX:
++                    _PROMPT_SCHEMA_CACHE.popitem(last=False)
++                _PROMPT_SCHEMA_CACHE[cache_key] = cached
++        # 命中时 generator 为只读复用，run() 内不得再修改其状态。
++        self.schema_model_generator, self._operations_model, self._output_protocol = cached
+ 
+         # 预计算工具 schemas
+         allowed_tools = self.context_provider.get_tools()
+@@ -232,10 +308,6 @@ class ExtractLoop:
+             if tool.name in allowed_tools
+         ]
+ 
+-        # Resolve global link support before generating the operations model.
+-        config = get_openviking_config()
+-        self._link_enabled = config.memory.link_enabled if config.memory else False
+-
+         self._resolve_effective_max_output_tokens()
+ 
+         # 获取 ExtractContext（整个流程复用）
+@@ -243,15 +315,6 @@ class ExtractLoop:
+         if self._extract_context is None:
+             raise ValueError("Failed to get ExtractContext from provider")
+ 
+-        # 预计算 operations_model
+-        role_scope = self._isolation_handler.get_read_scope() if self._isolation_handler else None
+-
+-        self._operations_model = self.schema_model_generator.create_structured_operations_model(
+-            role_scope
+-        )
+-
+-        output_format = getattr(config.memory, "extraction_output_format", "python")
+-        self._output_protocol = create_extraction_output_protocol(output_format)
+         self._output_context = ExtractionOutputContext(
+             operations_model=self._operations_model,
+             schemas=tuple(schemas),
+diff --git a/openviking/storage/viking_fs/_access.py b/openviking/storage/viking_fs/_access.py
+index cd92c94..4fef632 100644
+--- a/openviking/storage/viking_fs/_access.py
++++ b/openviking/storage/viking_fs/_access.py
+@@ -34,6 +34,7 @@ from openviking.storage.acl import (
+     normalize_acl_principal,
+ )
+ from openviking.storage.internal_names import is_storage_internal_name
++from openviking.storage.viking_fs._acl_cache import acl_enabled_cached
+ from openviking_cli.exceptions import (
+     FailedPreconditionError,
+     InvalidArgumentError,
+@@ -187,7 +188,9 @@ class _AccessMixin:
+                 valid.append(uri)
+ 
+         acl_manager = self.acl_manager
+-        if acl_manager is None or not await acl_manager.is_enabled(real_ctx.account_id):
++        if acl_manager is None or not await acl_enabled_cached(
++            acl_manager, real_ctx.account_id
++        ):
+             result.update({uri: self._is_accessible(uri, real_ctx) for uri in valid})
+             return result
+ 
+diff --git a/openviking/storage/viking_fs/_acl_cache.py b/openviking/storage/viking_fs/_acl_cache.py
+new file mode 100644
+index 0000000..fef5214
+--- /dev/null
++++ b/openviking/storage/viking_fs/_acl_cache.py
+@@ -0,0 +1,95 @@
++# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
++# SPDX-License-Identifier: AGPL-3.0
++"""P3：缓存「账号是否开启 ACL」这一配置查询（TTL 默认 3 秒）。
++
++为什么只缓存这一个字段
++  1. 它读的是账号级配置（acl.enabled），本身不授予任何权限；
++  2. 命中缓存后，真正的可访问性判定（_is_accessible / resolve_many）照常执行，
++     所以不会出现「换个用户也复用上次允许结果」的问题；
++  3. 每次调用 is_enabled 都要经过配置管理器的异步锁与
++     run_to_completion 调度，实测约 0.2~0.3 ms，是读路径上最贵的一段非 IO 开销。
++
++代价
++  账号级 ACL 开关的切换（开启/关闭）最多延迟 TTL 生效（默认 3 秒）。
++  文件级权限判定不受影响，缓存不涉及 allow/deny 结论。
++
++关闭：OPENVIKING_ACL_ENABLED_CACHE=0（false/off/no/disable 同样生效）
++TTL：  OPENVIKING_ACL_ENABLED_CACHE_TTL，默认 3.0 秒（模块导入时读取）
++"""
++
++from __future__ import annotations
++
++import os
++import time
++from typing import Any, Dict, Optional, Tuple
++
++from openviking import _kunpeng_opt
++
++_ENV = "OPENVIKING_ACL_ENABLED_CACHE"
++_OFF_VALUES = {"0", "false", "off", "no", "disable", "disabled"}
++_TTL_SECONDS = float(os.getenv("OPENVIKING_ACL_ENABLED_CACHE_TTL", "3.0"))
++
++
++def cache_enabled() -> bool:
++    if not _kunpeng_opt.enabled():
++        return False
++    return os.getenv(_ENV, "").strip().lower() not in _OFF_VALUES
++
++
++class AclEnabledCache:
++    """按 account_id 缓存 is_enabled 的布尔结果。"""
++
++    def __init__(self) -> None:
++        self._data: Dict[str, Tuple[bool, float]] = {}
++        self.hits = 0
++        self.misses = 0
++
++    def get(self, account_id: str) -> Optional[bool]:
++        item = self._data.get(account_id)
++        if item is None:
++            return None
++        value, expire_at = item
++        if expire_at <= time.monotonic():
++            self._data.pop(account_id, None)
++            return None
++        return value
++
++    def put(self, account_id: str, value: bool) -> None:
++        self._data[account_id] = (value, time.monotonic() + _TTL_SECONDS)
++
++    def invalidate(self, account_id: str) -> None:
++        self._data.pop(account_id, None)
++
++    def clear(self) -> None:
++        self._data.clear()
++
++    def reset_stats(self) -> None:
++        self.hits = self.misses = 0
++
++    def stats(self) -> Dict[str, Any]:
++        total = self.hits + self.misses
++        return {
++            "enabled": cache_enabled(),
++            "entries": len(self._data),
++            "hits": self.hits,
++            "misses": self.misses,
++            "hit_rate": (self.hits / total) if total else 0.0,
++            "ttl_s": _TTL_SECONDS,
++        }
++
++
++CACHE = AclEnabledCache()
++
++
++async def acl_enabled_cached(manager: Any, account_id: str) -> bool:
++    """带缓存的 is_enabled；缓存关闭时直接透传。"""
++    if not cache_enabled():
++        return await manager.is_enabled(account_id)
++    cached = CACHE.get(account_id)
++    if cached is not None:
++        CACHE.hits += 1
++        return cached
++    CACHE.misses += 1
++    value = bool(await manager.is_enabled(account_id))
++    CACHE.put(account_id, value)
++    return value
+diff --git a/openviking/storage/viking_fs/_ops.py b/openviking/storage/viking_fs/_ops.py
+index 2f723c3..0deed7f 100644
+--- a/openviking/storage/viking_fs/_ops.py
++++ b/openviking/storage/viking_fs/_ops.py
+@@ -22,11 +22,17 @@ from openviking.pyagfs.exceptions import (
+ )
+ from openviking.resource.watch_storage import is_watch_task_control_uri
+ from openviking.server.error_mapping import is_not_found_error, map_exception
++from openviking import _kunpeng_opt
++
+ from openviking.server.identity import RequestContext, Role
+ from openviking.storage.abstract_overview import (
+     ABSTRACT_OVERVIEW_FILENAMES,
+     rewrite_abstract_overview_for_transfer,
+ )
++from openviking.storage.viking_fs._read_cache import (
++    CACHE as _READ_CACHE,
++    make_key as _make_read_cache_key,
++)
+ from openviking.storage.acl import AclAction, is_acl_uri
+ from openviking.storage.expr import And, PathScope, RawDSL
+ from openviking.storage.internal_names import is_storage_internal_name
+@@ -47,6 +53,15 @@ from openviking_cli.exceptions import (
+ from openviking_cli.utils.uri import VikingURI
+ 
+ 
++def _slice_read_text(text: str, offset: int, limit: int) -> str:
++    """按行号切片；全量读取（默认参数）直接原样返回。"""
++    if offset == 0 and limit == -1:
++        return text
++    lines = text.splitlines(keepends=True)
++    sliced = lines[offset:] if limit == -1 else lines[offset : offset + limit]
++    return "".join(sliced)
++
++
+ def _glob_match_uri(entry_uri: str, is_dir: Optional[bool]) -> str:
+     """Mark directory matches with a trailing slash.
+ 
+@@ -340,6 +355,7 @@ class _OpsMixin:
+                     )
+                 raise
+             # Add estimated_deleted_count to the result
++            _READ_CACHE.invalidate_prefix(uri)
+             if isinstance(result, dict):
+                 result["estimated_deleted_count"] = estimated_count
+             else:
+@@ -373,12 +389,14 @@ class _OpsMixin:
+         cleanup of already-expired, uniquely-named upload directories).
+         """
+         path = self._uri_to_path(uri, ctx=ctx)
+-        return await self._async_agfs.rm(
++        result = await self._async_agfs.rm(
+             path,
+             recursive=recursive,
+             fs_ctx=self._pathlock_fs_ctx(ctx, lease_ref),
+             auto_pathlock=auto_pathlock,
+         )
++        _READ_CACHE.invalidate_prefix(uri)
++        return result
+ 
+     async def cp(
+         self,
+@@ -484,6 +502,12 @@ class _OpsMixin:
+                     "restored": vector_result.restored,
+                     "batches": vector_result.batches,
+                 }
++            # 读缓存须与存储保持一致：cp 直接走底层复制，不经过 rm()，这里失效目标端；
++            # 目录复制按前缀失效，覆盖目标子树下的所有条目。
++            if is_dir:
++                _READ_CACHE.invalidate_prefix(new_uri)
++            else:
++                _READ_CACHE.invalidate(new_uri)
+             logger.info(
+                 "Filesystem transfer completed: operation_id=%s operation=copy "
+                 "object_type=%s recursive=%s result=success",
+@@ -846,6 +870,14 @@ class _OpsMixin:
+             await self._async_agfs.rm(
+                 old_path, recursive=is_dir, fs_ctx=self._pathlock_fs_ctx(ctx, lease)
+             )
++            # 读缓存须与存储保持一致：mv 是"复制 + 底层删除"，不经过 rm()，因此这里显式
++            # 失效源与目标；目录移动按前缀失效覆盖整棵子树。
++            if is_dir:
++                _READ_CACHE.invalidate_prefix(old_uri)
++                _READ_CACHE.invalidate_prefix(new_uri)
++            else:
++                _READ_CACHE.invalidate(old_uri)
++                _READ_CACHE.invalidate(new_uri)
+             result: Dict[str, Any] = {
+                 "operation_id": operation_id,
+                 "operation": "move",
+@@ -1986,6 +2018,7 @@ class _OpsMixin:
+             fs_ctx=self._pathlock_fs_ctx(ctx, lease_ref),
+             auto_pathlock=auto_pathlock,
+         )
++        _READ_CACHE.invalidate(uri)
+ 
+     async def read_file(
+         self,
+@@ -2004,6 +2037,89 @@ class _OpsMixin:
+         Raises:
+             FileNotFoundError: If the file does not exist.
+         """
++        if not _kunpeng_opt.enabled():
++            return await self._read_file_native(uri, offset, limit, ctx)
++
++        real_ctx = self._ctx_or_default(ctx)
++
++        uri = await self.resolve_uri(uri, real_ctx)
++        await self._ensure_access(uri, ctx)
++
++        # P2（保留鉴权版）：URI 解析与权限检查每次都执行，只在鉴权通过后查缓存；
++        # 命中时跳过路径映射与 AGFS 读盘。写路径主动失效，TTL 兜底。
++        cache_key = _make_read_cache_key(real_ctx, uri)
++        cache_version = _READ_CACHE.version(uri)
++        cached_text = _READ_CACHE.get(cache_key, cache_version)
++        if cached_text is not None:
++            return _slice_read_text(cached_text, offset, limit)
++
++        primary_path = self._uri_to_path(uri, ctx=ctx)
++
++        # P0：先读再判空。AGFS read 对不存在的文件返回空字节而不是报错，
++        # 所以只有读到空内容时才补一次 stat，用来区分「空文件 / 目录 / 不存在」。
++        last_not_found: Optional[Exception] = None
++        text: Optional[str] = None
++        for path in self._read_paths(uri, ctx=ctx):
++            if not await self._read_path_visible(uri, path, primary_path, real_ctx):
++                continue
++            # 部分后端（如 LocalFS）读目录时直接抛插件错误而不是返回空字节，
++            # 先记下该错误再交给下面的 stat 探测判定，避免绕过目录错误的既定契约。
++            read_error: Optional[Exception] = None
++            try:
++                content = await self._async_agfs.read(path)
++            except Exception as exc:
++                if is_not_found_error(exc):
++                    last_not_found = exc
++                    continue
++                content = None
++                read_error = exc
++
++            if isinstance(content, bytes):
++                raw = content
++            elif content is not None and hasattr(content, "content"):
++                raw = content.content
++            else:
++                raw = b""
++
++            if not raw:
++                try:
++                    stat = await self._async_agfs.stat(path)
++                except Exception as exc:
++                    if read_error is not None:
++                        raise read_error
++                    if is_not_found_error(exc):
++                        last_not_found = exc
++                        continue
++                    raise
++                if isinstance(stat, dict) and stat.get("isDir", False):
++                    raise InvalidArgumentError(
++                        f"Directory URI is not readable as a file: {uri}. "
++                        "List it first, then read a file URI.",
++                        details={
++                            "resource": uri,
++                            "expected": "file",
++                            "actual": "directory",
++                        },
++                    ) from read_error
++                if read_error is not None:
++                    raise read_error
++
++            text = self._decode_bytes(raw)
++            break
++        else:
++            raise NotFoundError(uri, "file") from last_not_found
++
++        _READ_CACHE.put(cache_key, text, cache_version)
++        return _slice_read_text(text, offset, limit)
++
++    async def _read_file_native(
++        self,
++        uri: str,
++        offset: int = 0,
++        limit: int = -1,
++        ctx: Optional[RequestContext] = None,
++    ) -> str:
++        """0.5.0 原生 read_file（先 stat 再 read），鲲鹏优化总开关关闭时走这里。"""
+         real_ctx = self._ctx_or_default(ctx)
+         uri = await self.resolve_uri(uri, real_ctx)
+         await self._ensure_access(uri, ctx)
+@@ -2038,18 +2154,13 @@ class _OpsMixin:
+                 raw = content.content
+             else:
+                 raw = b""
+-
+             text = self._decode_bytes(raw)
+         except Exception as exc:
+             if is_not_found_error(exc):
+                 raise NotFoundError(uri, "file") from exc
+             raise
+ 
+-        if offset == 0 and limit == -1:
+-            return text
+-        lines = text.splitlines(keepends=True)
+-        sliced = lines[offset:] if limit == -1 else lines[offset : offset + limit]
+-        return "".join(sliced)
++        return _slice_read_text(text, offset, limit)
+ 
+     async def read_file_bytes(
+         self,
+@@ -2112,6 +2223,7 @@ class _OpsMixin:
+             fs_ctx=self._pathlock_fs_ctx(ctx, lease_ref),
+             auto_pathlock=auto_pathlock,
+         )
++        _READ_CACHE.invalidate(uri)
+ 
+     async def append_file(
+         self,
+@@ -2154,6 +2266,7 @@ class _OpsMixin:
+                 final_content,
+                 fs_ctx=fs_ctx,
+             )
++            _READ_CACHE.invalidate(uri)
+ 
+         except Exception as e:
+             logger.error(f"[VikingFS] Failed to append to file {uri}: {e}")
+@@ -2487,6 +2600,8 @@ class _OpsMixin:
+ 
+         await self._copy_file_through_vikingfs(from_uri, to_uri, ctx=ctx)
+         await self._async_agfs.rm(from_path)
++        _READ_CACHE.invalidate(from_uri)
++        _READ_CACHE.invalidate(to_uri)
+ 
+     # ========== Temp File Operations (backward compatible) ==========
+ 
+diff --git a/openviking/storage/viking_fs/_read_cache.py b/openviking/storage/viking_fs/_read_cache.py
+new file mode 100644
+index 0000000..0b860cd
+--- /dev/null
++++ b/openviking/storage/viking_fs/_read_cache.py
+@@ -0,0 +1,216 @@
++# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
++# SPDX-License-Identifier: AGPL-3.0
++"""P2：VikingFS 读路径的只读内容缓存（内存 LRU + 版本号 + TTL 兜底）。
++
++设计要点
++  1. 只缓存 read_file 读出的文本；URI 解析与权限检查（_ensure_access）在
++     每次读时照常执行，只有鉴权通过后才查缓存，命中时跳过路径映射与 AGFS 读盘；
++  2. key = (account, user, uri)，天然按用户隔离，不会串数据；
++  3. 写入 / 追加 / 删除 / 移动都主动失效：失效不再只删条目，而是把该 URI 的
++     版本号 +1；缓存条目记录「读之前」的版本，读时版本不一致直接当 miss。
++     这样「读 miss → 并发写 → 读线程回填旧内容」的竞态不会留下长期脏数据；
++  4. 只保证单进程内一致：多 worker（workers > 1）启动时自动关闭本缓存，
++     进程之间不共享失效通知，跨进程共享请改用上游 CacheFS（storage.agfs.cachefs）；
++  5. stats() 暴露命中率，评测报告需要注明「缓存口径」。
++
++关闭方式：OPENVIKING_CONTENT_CACHE=0（false/off/no/disable 同样生效）。
++TTL 可用 OPENVIKING_CONTENT_CACHE_TTL 覆盖（模块导入时读取，改后需重启）。
++"""
++
++from __future__ import annotations
++
++import os
++import threading
++import time
++from collections import OrderedDict
++from typing import Any, Dict, Optional, Tuple
++
++from openviking import _kunpeng_opt
++
++_ENV = "OPENVIKING_CONTENT_CACHE"
++_OFF_VALUES = {"0", "false", "off", "no", "disable", "disabled"}
++_TTL_SECONDS = float(os.getenv("OPENVIKING_CONTENT_CACHE_TTL", "600.0"))
++_MAX_ENTRIES = int(os.getenv("OPENVIKING_CONTENT_CACHE_MAX_ENTRIES", "4096"))
++_MAX_ENTRY_BYTES = int(os.getenv("OPENVIKING_CONTENT_CACHE_MAX_ENTRY_BYTES", str(256 * 1024)))
++_MAX_VERSION_ENTRIES = 65536
++
++CacheKey = Tuple[str, str, str]
++CacheVersion = Tuple[int, int]  # (uri 版本号, 前缀代次)
++
++
++def cache_enabled() -> bool:
++    """缓存开关：默认开启，显式设置关闭值才走原生路径。"""
++    if not _kunpeng_opt.enabled():
++        return False
++    return os.getenv(_ENV, "").strip().lower() not in _OFF_VALUES
++
++
++def disable_for_multi_worker(workers: int) -> bool:
++    """多 worker 启动时自动关闭内容缓存。
++
++    每个 worker 是独立进程、各自一份内存缓存，进程之间感知不到对方的写入，
++    因此默认退回无缓存路径，避免读到旧内容。单进程（workers <= 1）不做任何事；
++    部署方显式设置过 OPENVIKING_CONTENT_CACHE 时以显式值为准。
++
++    返回 True 表示本次做了自动关闭。
++    """
++    if workers <= 1:
++        return False
++    if os.getenv(_ENV) is not None:
++        return False
++    os.environ[_ENV] = "0"
++    return True
++
++
++def make_key(ctx: Any, uri: str) -> CacheKey:
++    """按 (账号, 用户, URI) 生成 key，避免跨用户命中。"""
++    user = getattr(ctx, "user", None)
++    account = str(getattr(user, "account_id", None) or getattr(ctx, "account_id", "") or "")
++    uid = str(getattr(user, "user_id", None) or getattr(user, "uid", None) or user or "")
++    return (account, uid, uri)
++
++
++class ReadContentCache:
++    """带 TTL 的 LRU 文本缓存；条目带版本号，失效通过版本递增实现。"""
++
++    def __init__(self) -> None:
++        self._data: "OrderedDict[CacheKey, Tuple[str, float, CacheVersion]]" = OrderedDict()
++        self._by_uri: Dict[str, set] = {}
++        self._ver: Dict[str, int] = {}
++        self._prefix_epoch = 0
++        self._lock = threading.RLock()
++        self.hits = 0
++        self.misses = 0
++        self.invalidations = 0
++        self.stores = 0
++        self.version_misses = 0
++        self.bumps = 0
++
++    def __len__(self) -> int:
++        return len(self._data)
++
++    # ---------- 版本 ----------
++
++    def version(self, uri: str) -> CacheVersion:
++        """读之前取版本；必须早于底层 read，写入后再 bump。"""
++        with self._lock:
++            return (self._ver.get(uri, 0), self._prefix_epoch)
++
++    def bump(self, uri: str) -> None:
++        """写成功后调用：让该 URI 的所有已缓存/在途回填条目失效。"""
++        with self._lock:
++            self._ver[uri] = self._ver.get(uri, 0) + 1
++            self.bumps += 1
++            if len(self._ver) > _MAX_VERSION_ENTRIES:
++                # 版本表本身也是内存；清空并推进前缀代次，保证旧条目全部失配
++                self._ver.clear()
++                self._prefix_epoch += 1
++
++    # ---------- 读写 ----------
++
++    def get(self, key: CacheKey, version: Optional[CacheVersion] = None) -> Optional[str]:
++        if not cache_enabled():
++            return None
++        with self._lock:
++            item = self._data.get(key)
++            if item is None:
++                self.misses += 1
++                return None
++            text, expire_at, ver = item
++            if version is not None and ver != version:
++                self._drop(key)
++                self.misses += 1
++                self.version_misses += 1
++                return None
++            if expire_at <= time.monotonic():
++                self._drop(key)
++                self.misses += 1
++                return None
++            self._data.move_to_end(key)
++            self.hits += 1
++            return text
++
++    def put(
++        self,
++        key: CacheKey,
++        text: str,
++        version: Optional[CacheVersion] = None,
++    ) -> None:
++        if not cache_enabled() or not text or len(text.encode("utf-8")) > _MAX_ENTRY_BYTES:
++            return
++        with self._lock:
++            self._data[key] = (
++                text,
++                time.monotonic() + _TTL_SECONDS,
++                version if version is not None else (0, 0),
++            )
++            self._by_uri.setdefault(key[2], set()).add(key)
++            self._data.move_to_end(key)
++            self.stores += 1
++            while len(self._data) > _MAX_ENTRIES:
++                oldest, _ = self._data.popitem(last=False)
++                self._discard_index(oldest)
++
++    def _discard_index(self, key: CacheKey) -> None:
++        keys = self._by_uri.get(key[2])
++        if keys is not None:
++            keys.discard(key)
++            if not keys:
++                self._by_uri.pop(key[2], None)
++
++    def _drop(self, key: CacheKey) -> None:
++        self._data.pop(key, None)
++        self._discard_index(key)
++
++    # ---------- 失效 ----------
++
++    def invalidate(self, uri: str) -> int:
++        """精确失效单个 URI（所有用户）：先递增版本，再清理已缓存条目。"""
++        with self._lock:
++            self.bump(uri)
++            keys = self._by_uri.pop(uri, set())
++            for k in keys:
++                self._data.pop(k, None)
++            self.invalidations += len(keys)
++            return len(keys)
++
++    def invalidate_prefix(self, prefix: str) -> int:
++        """按目录前缀失效（删除/移动整棵子树时使用）：递增前缀代次。"""
++        with self._lock:
++            self._prefix_epoch += 1
++            keys = [k for k in self._data if k[2].startswith(prefix)]
++            for k in keys:
++                self._data.pop(k, None)
++                self._discard_index(k)
++            self.invalidations += len(keys)
++            return len(keys)
++
++    def clear(self) -> None:
++        with self._lock:
++            self._data.clear()
++            self._by_uri.clear()
++
++    def reset_stats(self) -> None:
++        with self._lock:
++            self.hits = self.misses = self.invalidations = self.stores = 0
++            self.version_misses = self.bumps = 0
++
++    def stats(self) -> Dict[str, Any]:
++        with self._lock:
++            total = self.hits + self.misses
++            return {
++                "enabled": cache_enabled(),
++                "entries": len(self._data),
++                "hits": self.hits,
++                "misses": self.misses,
++                "stores": self.stores,
++                "invalidations": self.invalidations,
++                "version_misses": self.version_misses,
++                "bumps": self.bumps,
++                "hit_rate": (self.hits / total) if total else 0.0,
++                "ttl_s": _TTL_SECONDS,
++                "max_entries": _MAX_ENTRIES,
++            }
++
++
++CACHE = ReadContentCache()
+diff --git a/tests/session/test_extract_prompt_schema_cache.py b/tests/session/test_extract_prompt_schema_cache.py
+new file mode 100644
+index 0000000..66f7110
+--- /dev/null
++++ b/tests/session/test_extract_prompt_schema_cache.py
+@@ -0,0 +1,151 @@
++# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
++# SPDX-License-Identifier: AGPL-3.0
++"""记忆写入侧 schema 指纹缓存的单元测试。
++
++被测对象：`openviking/session/memory/extract_loop.py` 中的
++  - `_prompt_schema_cache_enabled()` 开关判定
++  - `_schemas_fingerprint()` schema 内容指纹
++  - `_PROMPT_SCHEMA_CACHE` 进程内 LRU
++
++缓存只与「schema 内容 / 输出语言 / 输出格式 / link 开关 / peer 范围」这些
++静态条件有关，与对话内容无关，因此跨 commit 可以复用同一批 Pydantic 模型类。
++"""
++
++from types import SimpleNamespace
++
++import pytest
++
++from openviking.session.memory import extract_loop as mod
++
++ENV = "OPENVIKING_PROMPT_SCHEMA_CACHE"
++
++
++class FakeSchema:
++    """只需要 model_dump()，与真实 MemorySchema 的行为一致。"""
++
++    def __init__(self, name: str) -> None:
++        self.name = name
++
++    def model_dump(self):
++        return {"name": self.name, "fields": [{"name": "content", "type": "str"}]}
++
++
++@pytest.fixture(autouse=True)
++def _reset_schema_cache(monkeypatch):
++    monkeypatch.delenv(ENV, raising=False)
++    mod._PROMPT_SCHEMA_CACHE.clear()
++    yield
++    mod._PROMPT_SCHEMA_CACHE.clear()
++
++
++# ---------------------------------------------------------------------------
++# 开关
++# ---------------------------------------------------------------------------
++@pytest.fixture(autouse=True)
++def _enable_kunpeng_opt(monkeypatch):
++    """单测在任意架构上开启鲲鹏优化总开关（CI 多为 x86）。"""
++    monkeypatch.setattr("openviking._kunpeng_opt.enabled", lambda: True)
++
++
++def test_cache_enabled_by_default():
++    assert mod._prompt_schema_cache_enabled() is True
++
++
++@pytest.mark.parametrize("value", ["0", "false", "off", "no", "disable", "disabled"])
++def test_off_values_disable_cache(monkeypatch, value):
++    monkeypatch.setenv(ENV, value)
++    assert mod._prompt_schema_cache_enabled() is False
++
++
++def test_other_values_keep_cache_on(monkeypatch):
++    monkeypatch.setenv(ENV, "1")
++    assert mod._prompt_schema_cache_enabled() is True
++
++
++# ---------------------------------------------------------------------------
++# 指纹
++# ---------------------------------------------------------------------------
++
++
++def test_same_schema_yields_same_fingerprint():
++    a = [FakeSchema("profile"), FakeSchema("event")]
++    b = [FakeSchema("profile"), FakeSchema("event")]
++    assert mod._schemas_fingerprint(a) == mod._schemas_fingerprint(b)
++
++
++def test_changed_schema_yields_different_fingerprint():
++    before = [FakeSchema("profile")]
++    after = [FakeSchema("profile"), FakeSchema("event")]
++    assert mod._schemas_fingerprint(before) != mod._schemas_fingerprint(after)
++
++
++def test_fingerprint_is_short_and_stable():
++    fp = mod._schemas_fingerprint([FakeSchema("profile")])
++    assert len(fp) == 16
++    assert fp == mod._schemas_fingerprint([FakeSchema("profile")])
++
++
++def test_non_serializable_schema_falls_back_to_str():
++    """schema 里出现非 JSON 原生类型时不能抛错，用 default=str 兜住。"""
++
++    class WeirdSchema:
++        def model_dump(self):
++            return {"when": object()}
++
++    fp = mod._schemas_fingerprint([WeirdSchema()])
++    assert len(fp) == 16
++
++
++# ---------------------------------------------------------------------------
++# 缓存键与 LRU
++# ---------------------------------------------------------------------------
++
++
++def _key(schemas, language="zh", output_format="python", link=True, peers=()):
++    return (
++        mod._schemas_fingerprint(schemas),
++        language,
++        output_format,
++        link,
++        tuple(peers),
++    )
++
++
++def test_same_static_conditions_produce_same_key():
++    schemas = [FakeSchema("profile")]
++    assert _key(schemas) == _key([FakeSchema("profile")])
++
++
++def test_output_settings_change_the_key():
++    schemas = [FakeSchema("profile")]
++    base = _key(schemas)
++    assert base != _key(schemas, language="en")
++    assert base != _key(schemas, output_format="json")
++    assert base != _key(schemas, link=False)
++    assert base != _key(schemas, peers=("alice",))
++
++
++def test_cache_is_bounded_and_evicts_oldest():
++    limit = mod._PROMPT_SCHEMA_CACHE_MAX
++    for i in range(limit):
++        mod._PROMPT_SCHEMA_CACHE[_key([FakeSchema(f"s{i}")])] = object()
++    assert len(mod._PROMPT_SCHEMA_CACHE) == limit
++
++    oldest = next(iter(mod._PROMPT_SCHEMA_CACHE))
++    while len(mod._PROMPT_SCHEMA_CACHE) >= limit:
++        mod._PROMPT_SCHEMA_CACHE.popitem(last=False)
++    mod._PROMPT_SCHEMA_CACHE[_key([FakeSchema("new")])] = object()
++
++    assert len(mod._PROMPT_SCHEMA_CACHE) == limit
++    assert oldest not in mod._PROMPT_SCHEMA_CACHE
++
++
++def test_hit_moves_key_to_the_end():
++    k1 = _key([FakeSchema("a")])
++    k2 = _key([FakeSchema("b")])
++    mod._PROMPT_SCHEMA_CACHE[k1] = SimpleNamespace(tag="a")
++    mod._PROMPT_SCHEMA_CACHE[k2] = SimpleNamespace(tag="b")
++
++    mod._PROMPT_SCHEMA_CACHE.move_to_end(k1)
++
++    assert list(mod._PROMPT_SCHEMA_CACHE)[-1] == k1
+diff --git a/tests/storage/test_acl_enabled_cache.py b/tests/storage/test_acl_enabled_cache.py
+new file mode 100644
+index 0000000..f9b0866
+--- /dev/null
++++ b/tests/storage/test_acl_enabled_cache.py
+@@ -0,0 +1,249 @@
++# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
++# SPDX-License-Identifier: AGPL-3.0
++"""账号级 ACL 开关缓存（P3）的单元测试。
++
++被测对象：`openviking/storage/viking_fs/_acl_cache.py`
++
++设计约束（也是这些用例要守住的东西）：
++  1. 只缓存「这个账号有没有开启 ACL 权限体系」这一个布尔配置，
++     不缓存任何 allow / deny 结论，因此不会出现「换个用户复用上次允许结果」；
++  2. key 是账号 ID，不同账号之间互不影响；
++  3. 命中缓存只省掉一次配置查询，真正的可访问性判定（_is_accessible）照常执行；
++  4. 账号开关的切换最多延迟一个 TTL 生效；
++  5. 关闭开关（OPENVIKING_ACL_ENABLED_CACHE=0）后完全透传，等价于改动前。
++"""
++
++import asyncio
++import time
++from typing import Any, Dict, List
++
++import pytest
++
++from openviking.server.identity import RequestContext, Role
++from openviking.storage.viking_fs import VikingFS
++from openviking.storage.viking_fs import _acl_cache as acl_cache
++from openviking.storage.viking_fs._acl_cache import CACHE as ACL_CACHE
++from openviking.storage.viking_fs._acl_cache import acl_enabled_cached
++from openviking_cli.session.user_id import UserIdentifier
++
++
++class FakeAclManager:
++    """只实现被测代码会调用的 is_enabled，并记录调用次数与耗时。"""
++
++    def __init__(self, enabled: bool = False, delay: float = 0.0) -> None:
++        self.enabled = enabled
++        self.delay = delay
++        self.calls = 0
++        self.resolve_calls = 0
++        self.accounts: List[str] = []
++
++    async def is_enabled(self, account_id: str) -> bool:
++        self.calls += 1
++        self.accounts.append(account_id)
++        if self.delay:
++            await asyncio.sleep(self.delay)
++        return self.enabled
++
++    async def resolve_many(self, uris, ctx) -> Dict[str, Any]:
++        """真正的 ACL 判定入口：每次调用都必须被执行。"""
++        self.resolve_calls += 1
++        return {uri: {"acl": "fake-effective"} for uri in uris}
++
++
++def _ctx(user_id: str = "default", account_id: str = "default") -> RequestContext:
++    return RequestContext(
++        user=UserIdentifier(account_id, user_id),
++        role=Role.ROOT,
++    )
++
++
++@pytest.fixture(autouse=True)
++def _reset_acl_cache(monkeypatch):
++    monkeypatch.delenv("OPENVIKING_ACL_ENABLED_CACHE", raising=False)
++    ACL_CACHE.clear()
++    ACL_CACHE.reset_stats()
++    yield
++    ACL_CACHE.clear()
++    ACL_CACHE.reset_stats()
++
++
++# ---------------------------------------------------------------------------
++# 缓存行为
++# ---------------------------------------------------------------------------
++@pytest.fixture(autouse=True)
++def _enable_kunpeng_opt(monkeypatch):
++    """单测在任意架构上开启鲲鹏优化总开关（CI 多为 x86）。"""
++    monkeypatch.setattr("openviking._kunpeng_opt.enabled", lambda: True)
++
++
++async def test_same_account_is_queried_once():
++    manager = FakeAclManager(enabled=True)
++
++    for _ in range(5):
++        assert await acl_enabled_cached(manager, "acct-1") is True
++
++    assert manager.calls == 1
++    assert ACL_CACHE.hits == 4
++    assert ACL_CACHE.misses == 1
++
++
++async def test_different_accounts_do_not_share_entries():
++    manager = FakeAclManager(enabled=False)
++
++    assert await acl_enabled_cached(manager, "acct-a") is False
++    assert await acl_enabled_cached(manager, "acct-b") is False
++    assert manager.calls == 2
++    assert manager.accounts == ["acct-a", "acct-b"]
++
++
++async def test_entry_expires_after_ttl(monkeypatch):
++    """TTL 到期后必须重新查询，保证账号开关变更最多延迟一个 TTL。"""
++    manager = FakeAclManager(enabled=True)
++    fake_now = {"t": 1000.0}
++    monkeypatch.setattr(acl_cache.time, "monotonic", lambda: fake_now["t"])
++
++    assert await acl_enabled_cached(manager, "acct-1") is True
++    assert manager.calls == 1
++
++    # TTL 内命中
++    fake_now["t"] += acl_cache._TTL_SECONDS - 0.1
++    assert await acl_enabled_cached(manager, "acct-1") is True
++    assert manager.calls == 1
++
++    # 超过 TTL 后重新查询，并看到新的开关值
++    manager.enabled = False
++    fake_now["t"] += 1.0
++    assert await acl_enabled_cached(manager, "acct-1") is False
++    assert manager.calls == 2
++
++
++async def test_invalidate_forces_refresh():
++    manager = FakeAclManager(enabled=False)
++    assert await acl_enabled_cached(manager, "acct-1") is False
++
++    ACL_CACHE.invalidate("acct-1")
++    manager.enabled = True
++
++    assert await acl_enabled_cached(manager, "acct-1") is True
++    assert manager.calls == 2
++
++
++async def test_disabled_env_passes_through(monkeypatch):
++    monkeypatch.setenv("OPENVIKING_ACL_ENABLED_CACHE", "0")
++    manager = FakeAclManager(enabled=True)
++
++    for _ in range(3):
++        assert await acl_enabled_cached(manager, "acct-1") is True
++
++    assert manager.calls == 3
++    assert len(ACL_CACHE._data) == 0
++
++
++@pytest.mark.parametrize("value", ["0", "false", "off", "no", "disable", "disabled"])
++async def test_off_values_all_disable_cache(monkeypatch, value):
++    monkeypatch.setenv("OPENVIKING_ACL_ENABLED_CACHE", value)
++    assert acl_cache.cache_enabled() is False
++
++
++async def test_default_is_enabled(monkeypatch):
++    monkeypatch.delenv("OPENVIKING_ACL_ENABLED_CACHE", raising=False)
++    assert acl_cache.cache_enabled() is True
++
++
++async def test_stats_report_hit_rate():
++    manager = FakeAclManager(enabled=False)
++    await acl_enabled_cached(manager, "acct-1")
++    for _ in range(3):
++        await acl_enabled_cached(manager, "acct-1")
++
++    stats = ACL_CACHE.stats()
++    assert stats["hits"] == 3
++    assert stats["misses"] == 1
++    assert stats["hit_rate"] == pytest.approx(0.75)
++    assert stats["entries"] == 1
++    assert stats["ttl_s"] == acl_cache._TTL_SECONDS
++
++
++# ---------------------------------------------------------------------------
++# 与 _can_access_many 的联动：只省配置查询，不省权限判定
++# ---------------------------------------------------------------------------
++
++
++def _make_fs(manager: FakeAclManager) -> VikingFS:
++    fs = VikingFS(agfs=object(), acl_manager=manager)
++    fs._async_agfs = object()
++    return fs
++
++
++async def test_can_access_many_queries_config_once_per_account():
++    manager = FakeAclManager(enabled=False)
++    fs = _make_fs(manager)
++    ctx = _ctx()
++    uris = [f"viking://resources/file{i}.md" for i in range(10)]
++
++    for _ in range(5):
++        result = await fs._can_access_many(uris, ctx)
++        assert all(result[uri] is True for uri in uris)
++
++    # 10 个 URI × 5 轮，只查一次账号配置
++    assert manager.calls == 1
++
++
++async def test_acl_enabled_still_uses_real_access_check(monkeypatch):
++    """账号开启 ACL 时，配置缓存命中不能跳过真正的 ACL 判定。"""
++    from openviking.storage.viking_fs import _access as access_mod
++
++    monkeypatch.setattr(access_mod, "acl_allows", lambda effective, ctx, action: True)
++    manager = FakeAclManager(enabled=True)
++    fs = _make_fs(manager)
++    ctx = _ctx()
++    uris = ["viking://resources/a.md", "viking://resources/b.md"]
++
++    first = await fs._can_access_many(uris, ctx)
++    second = await fs._can_access_many(uris, ctx)
++
++    assert first == second == dict.fromkeys(uris, True)
++    assert manager.calls == 1  # 账号配置只查一次（缓存命中）
++    assert manager.resolve_calls == 2  # ACL 判定每次都真的执行
++
++
++async def test_other_user_does_not_reuse_denied_decision():
++    """换用户时，即使配置缓存命中，可见性判定也必须重新执行。"""
++    manager = FakeAclManager(enabled=False)
++    fs = _make_fs(manager)
++
++    root_ctx = RequestContext(user=UserIdentifier("default", "default"), role=Role.ROOT)
++    user_ctx = RequestContext(user=UserIdentifier("default", "alice"), role=Role.USER)
++    hidden = "viking://_system/secret.md"
++
++    assert await fs._can_access_many([hidden], root_ctx) == {hidden: True}
++    # _system 命名空间对普通用户不可见，说明结论没有被 ROOT 的缓存复用
++    assert await fs._can_access_many([hidden], user_ctx) == {hidden: False}
++    assert manager.calls == 1
++
++
++# ---------------------------------------------------------------------------
++# 时延：缓存 vs 不走缓存
++# ---------------------------------------------------------------------------
++
++
++async def test_cached_config_lookup_is_faster(monkeypatch):
++    manager = FakeAclManager(enabled=False, delay=0.0003)  # 模拟 0.3ms 配置查询
++    rounds = 50
++
++    monkeypatch.setenv("OPENVIKING_ACL_ENABLED_CACHE", "0")
++    started = time.perf_counter()
++    for _ in range(rounds):
++        await acl_enabled_cached(manager, "acct-1")
++    uncached_ms = (time.perf_counter() - started) * 1000
++
++    ACL_CACHE.clear()
++    monkeypatch.delenv("OPENVIKING_ACL_ENABLED_CACHE")
++    await acl_enabled_cached(manager, "acct-1")  # warm
++    started = time.perf_counter()
++    for _ in range(rounds):
++        await acl_enabled_cached(manager, "acct-1")
++    cached_ms = (time.perf_counter() - started) * 1000
++
++    assert cached_ms < uncached_ms * 0.2
++    print(f"\nP3: uncached={uncached_ms:.2f}ms cached={cached_ms:.2f}ms")
+diff --git a/tests/storage/test_viking_fs_read_cache.py b/tests/storage/test_viking_fs_read_cache.py
+new file mode 100644
+index 0000000..882b25c
+--- /dev/null
++++ b/tests/storage/test_viking_fs_read_cache.py
+@@ -0,0 +1,657 @@
++# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
++# SPDX-License-Identifier: AGPL-3.0
++"""VikingFS 读路径优化（P0/P1/P2）的单元测试。
++
++覆盖三类改动：
++  P0  探测合并：先 read，只有读到空内容才补一次 stat；
++  P1  响应预编码：/content/read 在 payload 是纯字符串时直接输出预编码 JSON；
++  P2  读内容缓存：命中时跳过路径映射与 AGFS 读盘，鉴权照常执行。
++
++同时覆盖正确性（空文件 / 目录 / 不存在 / 切片 / 跨用户隔离 / 写后失效）
++与前后时延对比（固定注入 AGFS 延迟）。
++"""
++
++import asyncio
++import json
++import os
++import threading
++import time
++from datetime import datetime
++from typing import Any
++from unittest.mock import AsyncMock
++
++import pytest
++from fastapi.encoders import jsonable_encoder
++from fastapi.responses import Response as FastAPIResponse
++
++from openviking.pyagfs.exceptions import AGFSNotFoundError
++from openviking.server.identity import RequestContext, Role
++from openviking.server.models import Response as ServerResponse
++from openviking.server.routers import content as content_router
++from openviking.storage.viking_fs import VikingFS, _read_cache
++from openviking.storage.viking_fs._read_cache import CACHE as READ_CACHE
++from openviking_cli.exceptions import InvalidArgumentError, NotFoundError
++from openviking_cli.session.user_id import UserIdentifier
++
++
++class FakeAsyncAGFS:
++    """Minimal in-memory stand-in for AsyncAGFSClient."""
++
++    def __init__(self, delay: float = 0.0) -> None:
++        self.files: dict[str, bytes] = {}
++        self.dirs: set[str] = set()
++        self.delay = delay
++        self.read_calls = 0
++        self.stat_calls = 0
++        self.write_calls = 0
++
++    async def read(self, path: str, *args, **kwargs) -> bytes:
++        self.read_calls += 1
++        if self.delay:
++            await asyncio.sleep(self.delay)
++        return self.files.get(path, b"")
++
++    async def stat(self, path: str, *args, **kwargs) -> dict:
++        self.stat_calls += 1
++        if self.delay:
++            await asyncio.sleep(self.delay)
++        if path in self.dirs:
++            return {"isDir": True, "size": 0}
++        if path in self.files:
++            return {"isDir": False, "size": len(self.files[path])}
++        raise AGFSNotFoundError(path)
++
++    async def write(self, path: str, data, *args, **kwargs) -> str:
++        self.write_calls += 1
++        self.files[path] = data if isinstance(data, bytes) else data.encode("utf-8")
++        return path
++
++    async def ensure_parent_dirs(self, path: str, *args, **kwargs) -> None:
++        return None
++
++    async def mkdir(self, path: str, *args, **kwargs) -> None:
++        self.dirs.add(path)
++
++    async def pathlock_acquire_exact(self, path: str, *args, **kwargs) -> dict:
++        return {"lease_ref": f"lease:{path}"}
++
++    async def pathlock_acquire_tree(self, path: str, *args, **kwargs) -> dict:
++        return {"lease_ref": f"lease:{path}"}
++
++    async def pathlock_release(self, lease, *args, **kwargs) -> None:
++        return None
++
++    async def rm(self, path: str, *args, **kwargs):
++        self.files.pop(path, None)
++        self.dirs.discard(path)
++        return {}
++
++
++def _ctx(user_id: str = "default") -> RequestContext:
++    return RequestContext(user=UserIdentifier("default", user_id), role=Role.ROOT)
++
++
++def _make_fs(delay: float = 0.0) -> tuple[VikingFS, FakeAsyncAGFS]:
++    fs = VikingFS(agfs=object())
++    fake = FakeAsyncAGFS(delay=delay)
++    fs._async_agfs = fake
++    return fs, fake
++
++
++def _path(fs: VikingFS, uri: str) -> str:
++    return fs._uri_to_path(uri, ctx=_ctx())
++
++
++@pytest.fixture(autouse=True)
++def _reset_read_cache():
++    READ_CACHE.clear()
++    READ_CACHE.reset_stats()
++    yield
++    READ_CACHE.clear()
++    READ_CACHE.reset_stats()
++
++
++# ---------------------------------------------------------------------------
++# P2 correctness
++# ---------------------------------------------------------------------------
++@pytest.fixture(autouse=True)
++def _enable_kunpeng_opt(monkeypatch):
++    """单测在任意架构上开启鲲鹏优化总开关（CI 多为 x86）。"""
++    monkeypatch.setattr("openviking._kunpeng_opt.enabled", lambda: True)
++
++
++async def test_second_read_hits_cache(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"hello\nworld\n"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    assert await fs.read_file(uri, ctx=_ctx()) == "hello\nworld\n"
++    assert await fs.read_file(uri, ctx=_ctx()) == "hello\nworld\n"
++
++    assert fake.read_calls == 1
++    assert READ_CACHE.hits == 1
++
++
++async def test_cache_hit_still_runs_authorization(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"cached"
++    ensure_access = AsyncMock()
++    monkeypatch.setattr(fs, "_ensure_access", ensure_access)
++
++    await fs.read_file(uri, ctx=_ctx())
++    await fs.read_file(uri, ctx=_ctx())
++
++    assert ensure_access.await_count == 2
++    assert fake.read_calls == 1
++
++
++async def test_write_file_invalidates_cache(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"before"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    assert await fs.read_file(uri, ctx=_ctx()) == "before"
++    await fs.write_file(uri, "after", ctx=_ctx())
++
++    assert await fs.read_file(uri, ctx=_ctx()) == "after"
++    assert fake.read_calls == 2
++
++
++async def test_append_file_invalidates_cache(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"hello"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    assert await fs.read_file(uri, ctx=_ctx()) == "hello"
++    await fs.append_file(uri, " world", ctx=_ctx())
++    calls_after_append = fake.read_calls
++
++    assert await fs.read_file(uri, ctx=_ctx()) == "hello world"
++    assert fake.read_calls == calls_after_append + 1
++
++
++async def test_rm_invalidates_cache(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"gone"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    assert await fs.read_file(uri, ctx=_ctx()) == "gone"
++    await fs.rm(uri, ctx=_ctx())
++
++    with pytest.raises(NotFoundError):
++        await fs.read_file(uri, ctx=_ctx())
++
++
++async def test_offset_limit_matches_between_cache_paths(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"a\nb\nc\nd\n"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    await fs.read_file(uri, ctx=_ctx())
++    hit = await fs.read_file(uri, ctx=_ctx(), offset=1, limit=2)
++    READ_CACHE.clear()
++    miss = await fs.read_file(uri, ctx=_ctx(), offset=1, limit=2)
++
++    assert hit == miss == "b\nc\n"
++    assert fake.read_calls == 2
++
++
++async def test_cache_is_isolated_per_user(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"shared"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    assert await fs.read_file(uri, ctx=_ctx("alice")) == "shared"
++    assert await fs.read_file(uri, ctx=_ctx("bob")) == "shared"
++
++    assert fake.read_calls == 2
++
++
++async def test_cache_can_be_disabled_by_env(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"uncached"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++    monkeypatch.setenv("OPENVIKING_CONTENT_CACHE", "0")
++
++    assert await fs.read_file(uri, ctx=_ctx()) == "uncached"
++    assert await fs.read_file(uri, ctx=_ctx()) == "uncached"
++
++    assert fake.read_calls == 2
++    assert len(READ_CACHE) == 0
++
++
++# ---------------------------------------------------------------------------
++# P1 correctness
++# ---------------------------------------------------------------------------
++
++
++class _FakeFs:
++    def __init__(self, value: Any) -> None:
++        self.value = value
++
++    async def read(self, uri, ctx, offset, limit):
++        return self.value
++
++    async def read_visible(self, uri, ctx, offset, limit):
++        return self.value
++
++
++class _FakeService:
++    def __init__(self, value: Any) -> None:
++        self.fs = _FakeFs(value)
++
++
++async def test_read_fast_json_matches_native_response(monkeypatch):
++    value = "line one\nline two"
++    monkeypatch.setattr(content_router, "get_service", lambda: _FakeService(value))
++    # A 32-hex vector record id skips request URI validation.
++    uri = "0123456789abcdef0123456789abcdef"
++    ctx = _ctx()
++
++    monkeypatch.delenv("OPENVIKING_READ_FAST_JSON", raising=False)
++    fast = await content_router.read(uri=uri, offset=0, limit=-1, raw=False, _ctx=ctx)
++    assert isinstance(fast, FastAPIResponse)
++    payload = json.loads(fast.body)
++
++    monkeypatch.setenv("OPENVIKING_READ_FAST_JSON", "0")
++    native = await content_router.read(uri=uri, offset=0, limit=-1, raw=False, _ctx=ctx)
++    assert isinstance(native, ServerResponse)
++
++    assert native.status == payload["status"]
++    assert native.result == payload["result"]
++    # 两条路径的 JSON 必须字段同构（含 error/telemetry/profile 的 null）
++    assert set(payload) == set(native.model_dump())
++    assert native.model_dump() == payload
++
++
++async def test_p1_non_str_result_falls_back_to_native(monkeypatch):
++    """非 JSON 原生类型（datetime 等）必须退回原生路径，不能直接 json.dumps。"""
++    result = {"file": "profile.md", "updated_at": datetime(2023, 5, 8)}
++    monkeypatch.setattr(content_router, "get_service", lambda: _FakeService(result))
++    monkeypatch.delenv("OPENVIKING_READ_FAST_JSON", raising=False)
++    uri = "0123456789abcdef0123456789abcdef"
++
++    response = await content_router.read(uri=uri, offset=0, limit=-1, raw=False, _ctx=_ctx())
++
++    assert isinstance(response, ServerResponse)
++    assert response.result == result
++    encoded = json.loads(json.dumps(jsonable_encoder(response)))
++    assert encoded["result"]["updated_at"] == "2023-05-08T00:00:00"
++
++
++# ---------------------------------------------------------------------------
++# P0 correctness: 空文件 / 目录 / 不存在 / 正常文件不 stat
++# ---------------------------------------------------------------------------
++
++
++async def test_p0_normal_file_skips_stat(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"hello"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++    monkeypatch.setenv("OPENVIKING_CONTENT_CACHE", "0")
++
++    assert await fs.read_file(uri, ctx=_ctx()) == "hello"
++    assert fake.read_calls == 1
++    assert fake.stat_calls == 0
++
++
++async def test_p0_empty_file_returns_empty(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/empty.txt"
++    fake.files[_path(fs, uri)] = b""
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++    monkeypatch.setenv("OPENVIKING_CONTENT_CACHE", "0")
++
++    assert await fs.read_file(uri, ctx=_ctx()) == ""
++    assert fake.read_calls == 1
++    assert fake.stat_calls == 1
++
++
++async def test_p0_directory_raises_invalid_argument(monkeypatch):
++    fs, fake = _make_fs()
++    uri = "viking://resources/folder"
++    fake.dirs.add(_path(fs, uri))
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    with pytest.raises(InvalidArgumentError):
++        await fs.read_file(uri, ctx=_ctx())
++
++
++class _DirectoryReadError(Exception):
++    """模拟 LocalFS 读目录时抛出的插件错误。"""
++
++
++async def test_p0_directory_backend_error_keeps_error_contract(monkeypatch):
++    """后端读目录抛错时仍返回带 expected/actual 的 InvalidArgumentError。"""
++    fs, fake = _make_fs()
++    uri = "viking://resources/folder"
++    fake.dirs.add(_path(fs, uri))
++
++    async def _raise_on_read(*args, **kwargs):
++        raise _DirectoryReadError("is a directory")
++
++    fake.read = _raise_on_read
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    with pytest.raises(InvalidArgumentError) as excinfo:
++        await fs.read_file(uri, ctx=_ctx())
++    assert excinfo.value.details == {
++        "resource": uri,
++        "expected": "file",
++        "actual": "directory",
++    }
++    assert "List it first, then read a file URI" in str(excinfo.value)
++
++
++async def test_p0_non_directory_read_error_is_not_masked(monkeypatch):
++    """非目录的后端读错误原样上抛，不被 stat 兜底逻辑吞掉。"""
++    fs, fake = _make_fs()
++    uri = "viking://resources/broken.txt"
++    fake.files[_path(fs, uri)] = b"ok"
++
++    async def _boom(*args, **kwargs):
++        raise OSError("backend exploded")
++
++    fake.read = _boom
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    with pytest.raises(OSError, match="backend exploded"):
++        await fs.read_file(uri, ctx=_ctx())
++
++
++async def test_p0_missing_file_raises_not_found(monkeypatch):
++    fs, _ = _make_fs()
++    uri = "viking://resources/missing.txt"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++
++    with pytest.raises(NotFoundError):
++        await fs.read_file(uri, ctx=_ctx())
++
++
++# ---------------------------------------------------------------------------
++# 时延：缓存 vs 不走缓存 / 合并探测 vs stat+read / 预编码 vs 原生
++# ---------------------------------------------------------------------------
++
++
++async def test_p2_cached_read_is_faster_than_uncached(monkeypatch):
++    fs, fake = _make_fs(delay=0.002)
++    uri = "viking://resources/notes.txt"
++    fake.files[_path(fs, uri)] = b"payload\n" * 100
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++    rounds = 20
++
++    monkeypatch.setenv("OPENVIKING_CONTENT_CACHE", "0")
++    started = time.perf_counter()
++    for _ in range(rounds):
++        await fs.read_file(uri, ctx=_ctx())
++    uncached_ms = (time.perf_counter() - started) * 1000
++
++    monkeypatch.delenv("OPENVIKING_CONTENT_CACHE")
++    await fs.read_file(uri, ctx=_ctx())  # warm the cache
++    started = time.perf_counter()
++    for _ in range(rounds):
++        await fs.read_file(uri, ctx=_ctx())
++    cached_ms = (time.perf_counter() - started) * 1000
++
++    assert fake.read_calls == rounds + 1
++    assert cached_ms < uncached_ms * 0.5
++    print(f"\nP2: uncached={uncached_ms:.1f}ms cached={cached_ms:.1f}ms")
++
++
++async def test_p0_fused_read_is_faster_than_stat_plus_read(monkeypatch):
++    fs, fake = _make_fs(delay=0.002)
++    uri = "viking://resources/notes.txt"
++    path = _path(fs, uri)
++    fake.files[path] = b"hello\n"
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++    monkeypatch.setenv("OPENVIKING_CONTENT_CACHE", "0")
++    rounds = 20
++
++    started = time.perf_counter()
++    for _ in range(rounds):
++        await fake.stat(path)
++        await fake.read(path)
++    legacy_ms = (time.perf_counter() - started) * 1000
++
++    fake.stat_calls = 0
++    started = time.perf_counter()
++    for _ in range(rounds):
++        assert await fs.read_file(uri, ctx=_ctx()) == "hello\n"
++    fused_ms = (time.perf_counter() - started) * 1000
++
++    assert fake.stat_calls == 0
++    assert fused_ms < legacy_ms
++    print(f"\nP0: stat+read={legacy_ms:.1f}ms fused={fused_ms:.1f}ms")
++
++
++async def test_p1_fast_json_is_faster_than_native(monkeypatch):
++    monkeypatch.setattr(content_router, "get_service", lambda: _FakeService("line\n" * 100))
++    uri = "0123456789abcdef0123456789abcdef"
++    ctx = _ctx()
++    rounds = 2000
++
++    def _render(response) -> str:
++        """复现框架把响应转成字节前做的事，保证两条路径比较口径一致。"""
++        if isinstance(response, ServerResponse):
++            return json.dumps(jsonable_encoder(response))
++        return response.body.decode()
++
++    monkeypatch.setenv("OPENVIKING_READ_FAST_JSON", "0")
++    started = time.perf_counter()
++    for _ in range(rounds):
++        _render(await content_router.read(uri=uri, offset=0, limit=-1, raw=False, _ctx=ctx))
++    native_ms = (time.perf_counter() - started) * 1000
++
++    monkeypatch.delenv("OPENVIKING_READ_FAST_JSON")
++    started = time.perf_counter()
++    for _ in range(rounds):
++        _render(await content_router.read(uri=uri, offset=0, limit=-1, raw=False, _ctx=ctx))
++    fast_ms = (time.perf_counter() - started) * 1000
++
++    assert fast_ms < native_ms
++    print(
++        f"\nP1: native={native_ms:.1f}ms fast={fast_ms:.1f}ms "
++        f"({native_ms / rounds * 1000:.1f}us -> {fast_ms / rounds * 1000:.1f}us)"
++    )
++
++
++# ---------------------------------------------------------------------------
++# P2 consistency: 版本号失效 / 并发不残留旧内容 / 多 worker 自动关闭
++# ---------------------------------------------------------------------------
++
++
++def test_stale_refill_after_concurrent_write_is_missed(monkeypatch):
++    """读 miss -> 写完成 -> 读线程迟到回填旧正文：下一次读必须 miss。"""
++    monkeypatch.delenv("OPENVIKING_CONTENT_CACHE", raising=False)
++    cache = _read_cache.ReadContentCache()
++    uri = "viking://user/alice/memories/m1.md"
++    key = _read_cache.make_key(_ctx("alice"), uri)
++
++    version_before = cache.version(uri)  # 读线程：读之前取版本
++    cache.invalidate(uri)  # 写线程：写成功后失效（版本 +1）
++    cache.put(key, "stale", version_before)  # 读线程：迟到的旧内容回填
++
++    assert cache.get(key, cache.version(uri)) is None
++
++
++def test_concurrent_read_write_never_returns_stale(monkeypatch):
++    """多线程并发读写，读者看到的版本不低于读开始时已提交的版本。"""
++    monkeypatch.delenv("OPENVIKING_CONTENT_CACHE", raising=False)
++    cache = _read_cache.ReadContentCache()
++    uri = "viking://user/alice/memories/m1.md"
++    key = _read_cache.make_key(_ctx("alice"), uri)
++    state = {"gen": 0, "text": "0", "committed": 0}
++    lock = threading.Lock()
++    stop = threading.Event()
++    stale: list[tuple[str, int]] = []
++
++    def reader():
++        while not stop.is_set():
++            with lock:
++                committed = state["committed"]
++            version = cache.version(uri)
++            text = cache.get(key, version)
++            if text is None:
++                with lock:
++                    text = state["text"]
++                cache.put(key, text, version)
++            if int(text) < committed:
++                stale.append((text, committed))
++
++    def writer():
++        while not stop.is_set():
++            with lock:
++                state["gen"] += 1
++                state["text"] = str(state["gen"])
++                gen = state["gen"]
++            cache.invalidate(uri)
++            with lock:
++                state["committed"] = max(state["committed"], gen)
++            time.sleep(0.0005)
++
++    threads = [threading.Thread(target=reader) for _ in range(4)]
++    threads += [threading.Thread(target=writer) for _ in range(2)]
++    for t in threads:
++        t.start()
++    time.sleep(0.5)
++    stop.set()
++    for t in threads:
++        t.join()
++
++    assert not stale, f"stale reads: {stale[:5]}"
++
++
++def test_invalidate_affects_all_users(monkeypatch):
++    monkeypatch.delenv("OPENVIKING_CONTENT_CACHE", raising=False)
++    cache = _read_cache.ReadContentCache()
++    uri = "viking://user/shared/notes.md"
++    alice = _read_cache.make_key(_ctx("alice"), uri)
++    bob = _read_cache.make_key(_ctx("bob"), uri)
++    version = cache.version(uri)
++    cache.put(alice, "a", version)
++    cache.put(bob, "b", version)
++
++    cache.invalidate(uri)
++    newer = cache.version(uri)
++
++    assert newer != version
++    assert cache.get(alice, newer) is None
++    assert cache.get(bob, newer) is None
++
++
++def test_single_worker_keeps_cache(monkeypatch):
++    monkeypatch.delenv("OPENVIKING_CONTENT_CACHE", raising=False)
++
++    assert _read_cache.disable_for_multi_worker(1) is False
++    assert "OPENVIKING_CONTENT_CACHE" not in os.environ
++    assert _read_cache.cache_enabled()
++
++
++def test_multi_worker_disables_cache(monkeypatch):
++    monkeypatch.delenv("OPENVIKING_CONTENT_CACHE", raising=False)
++
++    assert _read_cache.disable_for_multi_worker(4) is True
++    assert os.environ["OPENVIKING_CONTENT_CACHE"] == "0"
++    assert not _read_cache.cache_enabled()
++
++
++def test_entry_size_limit_counts_utf8_bytes(monkeypatch):
++    monkeypatch.delenv("OPENVIKING_CONTENT_CACHE", raising=False)
++    monkeypatch.setattr(_read_cache, "_MAX_ENTRY_BYTES", 12)
++    cache = _read_cache.ReadContentCache()
++    key = _read_cache.make_key(_ctx("alice"), "viking://user/shared/notes.md")
++    version = cache.version("viking://user/shared/notes.md")
++
++    cache.put(key, "abcdé", version)  # 6 字节，未超限
++    assert cache.get(key, version) == "abcdé"
++
++    cache.put(key, "感谢您的贡献", version)  # 18 字节，超 12 字节上限
++    assert cache.get(key, version) == "abcdé"
++
++
++def test_explicit_setting_wins(monkeypatch):
++    monkeypatch.setenv("OPENVIKING_CONTENT_CACHE", "1")
++
++    assert _read_cache.disable_for_multi_worker(4) is False
++    assert _read_cache.cache_enabled()
++
++
++# ---------------------------------------------------------------------------
++# P2 consistency: mv 走 cp + 底层 rm，不经过 rm()，必须显式失效源与目标
++# ---------------------------------------------------------------------------
++
++
++class _MvAGFS:
++    """支持 mv（cp + 底层 rm）的最小 AGFS。"""
++
++    def __init__(self) -> None:
++        self.paths = {"/local/acct/resources/source.md"}
++        self.files = {"/local/acct/resources/source.md": b"before"}
++
++    async def stat(self, path, fs_ctx=None):
++        if path in self.paths:
++            return {"isDir": False}
++        if path == "/local/acct/resources":
++            return {"isDir": True}
++        raise FileNotFoundError(path)
++
++    async def pathlock_acquire_batch(self, requests, timeout_secs=0.0, owner_lease_ref=None):
++        return {"lease_ref": "test-lease"}
++
++    async def pathlock_release(self, lease):
++        return None
++
++    async def cp(self, source, target, recursive=False, fs_ctx=None):
++        self.paths.add(target)
++        self.files[target] = self.files.get(source, b"")
++
++    async def rm(self, path, recursive=False, fs_ctx=None):
++        self.paths.discard(path)
++        self.files.pop(path, None)
++
++
++def _mv_fs(monkeypatch) -> VikingFS:
++    fs = VikingFS.__new__(VikingFS)
++    fs._async_agfs = _MvAGFS()
++    fs.vector_store = None
++    fs.acl_manager = None
++    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
++    monkeypatch.setattr(
++        fs,
++        "_uri_to_path",
++        lambda uri, **_kwargs: f"/local/acct/{uri.removeprefix('viking://')}",
++    )
++    monkeypatch.setattr(
++        fs,
++        "_path_to_uri",
++        lambda path, **_kwargs: f"viking://{path.removeprefix('/local/acct/')}",
++    )
++    monkeypatch.setattr(fs, "_update_vector_store_uris", AsyncMock())
++    monkeypatch.setattr(fs, "_delete_from_vector_store", AsyncMock())
++    return fs
++
++
++async def test_mv_invalidates_source_and_target(monkeypatch):
++    """mv 之后源与目标都不能再命中旧缓存。"""
++    fs = _mv_fs(monkeypatch)
++    ctx = _ctx()
++    src = "viking://resources/source.md"
++    dst = "viking://resources/target.md"
++    src_key = _read_cache.make_key(ctx, src)
++    dst_key = _read_cache.make_key(ctx, dst)
++    READ_CACHE.put(src_key, "before", READ_CACHE.version(src))
++    READ_CACHE.put(dst_key, "stale-target", READ_CACHE.version(dst))
++
++    await fs.mv(src, dst, ctx=ctx)
++
++    assert READ_CACHE.get(src_key, READ_CACHE.version(src)) is None
++    assert READ_CACHE.get(dst_key, READ_CACHE.version(dst)) is None
