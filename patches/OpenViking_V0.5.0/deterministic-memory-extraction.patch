@@ -3,8 +3,12 @@ OpenViking v0.5.0 deterministic memory extraction and evidence retrieval
 Source-PR: https://gitcode.com/boostkit/OpenViking/pull/23
 Source-Base: 9ce5384639884dc72f0a125a7f11c0f8f6699066
 Source-Head: d76f7c580ddf92a3b1b2f88219a46192b8e07c50
+Follow-up-PR: https://gitcode.com/boostkit/OpenViking/pull/40
+Follow-up-Base: ecfde8791999cef6088b1cdd3edb065f120e9132
+Follow-up-Head: 500e03541e90593c7a1f38669e16b07d87425bc0
 Upstream-Base: v0.5.0 (20f9c11362ad16193b0daa4a414e1095061af427)
 Scope: all 52 PR files plus LoCoMo SDK timestamp/result compatibility fixes
+       plus PR #40 Chinese completed-event fixes and regression tests
        (53 changed files total),
        including implementation, tests,
        optional NLP dependency, LoCoMo import and feature documentation.
@@ -4803,7 +4807,7 @@ index 0000000000000000000000000000000000000000..c258559247db38693464306d485c2a5a
 +    )
 diff --git a/openviking/session/memory/deterministic_rules.py b/openviking/session/memory/deterministic_rules.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..2efde037532c5127eaec9029f75dd909c06f2e6f
+index 0000000000000000000000000000000000000000..01958b62b1441dde3cf7fb82bfd197ee9298cce6
 --- /dev/null
 +++ b/openviking/session/memory/deterministic_rules.py
 @@ -0,0 +1,636 @@
@@ -4934,7 +4938,7 @@ index 0000000000000000000000000000000000000000..2efde037532c5127eaec9029f75dd909
 +        ),
 +    ],
 +    "health": [
-+        re.compile(r"(生病|住院|感冒|发烧|手术|体检|不舒服)"),
++        re.compile(r"(生病|住院|感冒|发烧|手术|体检|复查|不舒服)"),
 +        re.compile(
 +            r"\b(?:sick|hospital|flu|cold|surgery|surger\w*|checkup|not\s+feeling\s+well)\b"
 +        ),
@@ -5445,10 +5449,10 @@ index 0000000000000000000000000000000000000000..2efde037532c5127eaec9029f75dd909
 +# ----------------------------------------------------------------------------
 diff --git a/openviking/session/memory/fact_records.py b/openviking/session/memory/fact_records.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a255e4925f3bc09536202520ea154659cc9e5163
+index 0000000000000000000000000000000000000000..cbe58fdc70c4cf7de09a768ef416066807cacd22
 --- /dev/null
 +++ b/openviking/session/memory/fact_records.py
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,486 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Conservative, source-backed assertions; no inferred inverse relationships."""
@@ -5530,7 +5534,10 @@ index 0000000000000000000000000000000000000000..a255e4925f3bc09536202520ea154659
 +    if re.search(r"\b(?:might|may|could|perhaps|maybe|possibly)\b|可能|也许|大概", sentence, re.I):
 +        return "uncertain"
 +    if re.search(
-+        r"\b(?:not|never|cannot|[a-z]+n['’]t|no longer)\b|没有|并非|不是|未曾", sentence, re.I
++        r"\b(?:not|never|cannot|[a-z]+n['’]t|no longer)\b|没有|并非|不是|未曾"
++        r"|没(?=去|到|飞|搬|参加|见|庆祝|住院|做)",
++        sentence,
++        re.I,
 +    ):
 +        return "negation"
 +    if re.search(
@@ -5631,8 +5638,14 @@ index 0000000000000000000000000000000000000000..a255e4925f3bc09536202520ea154659
 +def _action(sentence, speaker, inherited_subject=None, antecedent=None):
 +    """Resolve only explicit subjects or a unique preceding local antecedent."""
 +    if re.search(r"[\u4e00-\u9fff]", sentence):
++        time_prefix = (
++            r"(?:大前天|前天|昨天|今天|(?:\d+|[一二三四五六七八九十两]+)\s*天前"
++            r"|去年(?:\s*\d{1,2}\s*月)?)\s*"
++        )
++        # Time adverbs may precede the subject or sit between subject and verb.
++        sentence = re.sub(rf"^{time_prefix}", "", sentence)
 +        match = re.match(
-+            r"^(我|我们|[\u4e00-\u9fff]{2,4}?)(?:昨天|今天|前天)?(去|到|飞|搬到|搬去|参加|见|庆祝|住院|做)(?:了|过)(.+?)[。！？]*$",
++            rf"^(我|我们|[\u4e00-\u9fff]{{2,4}}?)(?:{time_prefix})?(去|到|飞|搬到|搬去|参加|见|庆祝|住院|做)(?:了|过)(.+?)[。！？]*$",
 +            sentence,
 +        )
 +        if match:
@@ -8072,10 +8085,10 @@ index 0000000000000000000000000000000000000000..2610366fabb18a4d3651faa68ec41ff6
 +    assert (await load_index(fs, INDEX, ctx)).pending_memory_cleanup == []
 diff --git a/tests/session/memory/test_deterministic_extractor.py b/tests/session/memory/test_deterministic_extractor.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..785e6258eded318e6764dbf8518ba42ef08e0349
+index 0000000000000000000000000000000000000000..f1f761483886e56794c1a691d073cdd4b5a582fa
 --- /dev/null
 +++ b/tests/session/memory/test_deterministic_extractor.py
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,196 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Candidate extraction uses original sources and existing ownership policies."""
@@ -8157,6 +8170,61 @@ index 0000000000000000000000000000000000000000..785e6258eded318e6764dbf8518ba42e
 +)
 +async def test_non_occurrences_are_not_events(setup_extractor, text):
 +    result, _ = await extract(setup_extractor, [message(text)], {"events"})
++    assert not result.upsert_operations
++
++
++@pytest.mark.asyncio
++async def test_chinese_completed_health_and_move_events(setup_extractor):
++    inputs = [
++        ("user", "[陈晨]: 三天前我去了医院复查。", "09:30:00"),
++        ("assistant", "恢复得怎么样?", "09:31:00"),
++        ("user", "[陈晨]: 医生说恢复得不错。我去年 12 月搬到了杭州。", "09:35:00"),
++        ("user", "[陈晨]: 我下周要去北京出差,还没订票。", "09:36:00"),
++        ("assistant", "需要我帮你列个清单吗?1. 预订机票 2. 预订酒店 3. 准备报销材料", "09:37:00"),
++    ]
++    messages = []
++    for i, (role, text, time) in enumerate(inputs):
++        msg = message(text, id=f"cn-{i}", role=role)
++        msg.created_at = f"2026-11-11T{time}"
++        messages.append(msg)
++    result, _ = await extract(setup_extractor, messages, {"events"})
++    assert not result.errors
++    assert len(result.upsert_operations) == 2
++    events = {op.memory_fields["event_type"]: op for op in result.upsert_operations}
++    assert set(events) == {"health", "move"}
++    for kind, source, quote, predicate in [
++        ("health", "cn-0", "三天前我去了医院复查。", "去"),
++        ("move", "cn-2", "我去年 12 月搬到了杭州。", "搬到"),
++    ]:
++        fact = events[kind].memory_fields["fact_records"][0]
++        assert fact["subject"] == "陈晨"
++        assert fact["predicate"] == predicate
++        assert fact["assertion_type"] == "fact"
++        assert fact["source_turn_ids"] == [source]
++        assert fact["source_quotes"] == {source: quote}
++        assert "/2026/11/11/" in events[kind].uris[0]
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize(
++    "text",
++    [
++        "[陈晨]: 我下周要去医院复查。",
++        "[陈晨]: 三天前我没有去过医院复查。",
++        "[陈晨]: 三天前我去了医院复查吗？",
++        "[陈晨]: 如果三天前我去了医院复查就好了。",
++        "[陈晨]: 我下周要搬到杭州了。",
++        "[陈晨]: 我去年 12 月没有搬到过杭州。",
++        "[陈晨]: 我去年 12 月搬到了杭州吗？",
++        "[陈晨]: 如果我去年 12 月搬到了杭州就好了。",
++        "[陈晨]: 我没去过医院复查。",
++        "[陈晨]: 我没搬到过杭州。",
++        "[陈晨]: 我去了医院门口取快递。",
++    ],
++)
++async def test_chinese_non_occurrences_are_not_events(setup_extractor, text):
++    result, _ = await extract(setup_extractor, [message(text)], {"events"})
++    assert not result.errors
 +    assert not result.upsert_operations
 +
 +
