@@ -155,7 +155,7 @@ stages:
             with:
               project-name: "boostkit"
 
-      pre-commit: # 代码风格检查（仓库 .pre-commit-config.yaml 仅 ruff hook）
+      pre-commit: # 代码风格检查
         name: pre-commit
         needs: [ check_skip ]
         if: ${{ jobs.check_skip.outputs.skip != 'true' }}
@@ -182,6 +182,11 @@ stages:
             uses: setup-python
             with:
               python-version: "3.14"
+          - name: Configure GitHub Git mirror
+            run: |
+              git config --global \
+                url."http://git-cdn-service.git-cdn.svc.cluster.local:8000/".insteadOf \
+                "https://github.com/"
           - name: Run pre-commit
             uses: openlibing/pre-commit-action@v1.0.0
 
