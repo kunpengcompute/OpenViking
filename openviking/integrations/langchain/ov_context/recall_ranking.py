@@ -130,7 +130,7 @@ _TASK_PATTERNS = (
     (
         r"\b(repo|workspace|plugin|service|component|hook|api|tool|package|module)\b|"
         r"仓库|工作区|插件|服务|组件|接口|工具|模块|文件|`[^`]+`|"
-        r"[\w./-]+\.(?:tsx?|jsx?|py|go|rs|java|md|json|ya?ml|toml|sh|sql)\b",
+        r"(?<![\w./-])[\w./-]+\.(?:tsx?|jsx?|py|go|rs|java|md|json|ya?ml|toml|sh|sql)\b",
         2,
     ),
     (r"经验|踩坑|最佳实践|不要再|按之前|avoid|best practice|lesson|pitfall", 1),
