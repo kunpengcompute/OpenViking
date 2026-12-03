@@ -6,10 +6,14 @@ Source-Head: d76f7c580ddf92a3b1b2f88219a46192b8e07c50
 Follow-up-PR: https://gitcode.com/boostkit/OpenViking/pull/40
 Follow-up-Base: ecfde8791999cef6088b1cdd3edb065f120e9132
 Follow-up-Head: 500e03541e90593c7a1f38669e16b07d87425bc0
+Follow-up-PR: https://gitcode.com/boostkit/OpenViking/pull/42
+Follow-up-Base: 500e03541e90593c7a1f38669e16b07d87425bc0
+Follow-up-Head: badb12bfe67733c97c5dccce392ce9285f6f39b3
 Upstream-Base: v0.5.0 (20f9c11362ad16193b0daa4a414e1095061af427)
 Scope: all 52 PR files plus LoCoMo SDK timestamp/result compatibility fixes
-       plus PR #40 Chinese completed-event fixes and regression tests
-       (53 changed files total),
+       plus PR #40 Chinese completed-event fixes and PR #42 Chinese fact
+       filtering, completed quantities, terminal embedding-error handling
+       and regression tests (57 changed files total),
        including implementation, tests,
        optional NLP dependency, LoCoMo import and feature documentation.
        Applies independently of cachefs-query-cache.patch; no Rust/CacheFS,
@@ -282,6 +286,34 @@ index 0000000000000000000000000000000000000000..7cf9ea0b1353172280bb6cd452a84da9
 +- 原文索引目前采用用户级 JSON 快照，读写和重建需要加载索引；尚未改为面向超大历史规模的增量数据库。
 +- 当前验证包括规则和真实英文 spaCy 模型测试、检索预算与来源核验、并发索引追加、清理重试，以及真实文件系统上的抽取 → 检索 → 修正 → 删除服务流程。集成测试使用测试模型提供者，不代表线上模型质量评测。
 +- 尚未执行设计文档中的完整 LoCoMo、CPU 920B、Token 成本和成功率验收，不据此承诺质量或性能指标。
+diff --git a/openviking/config/embedding.py b/openviking/config/embedding.py
+index d683970976b5f05aa029ad416966ce019f0fa034..76de575a62fead0e7cfc12e83bc5121919de16d9 100644
+--- a/openviking/config/embedding.py
++++ b/openviking/config/embedding.py
+@@ -20,6 +20,7 @@ from openviking.utils.model_retry import (
+     ERROR_CLASS_AUTH,
+     ERROR_CLASS_INPUT_TOO_LARGE,
+     ERROR_CLASS_PERMANENT,
++    ERROR_CLASS_QUOTA_EXCEEDED,
+     classify_api_error,
+ )
+ from openviking_cli.utils.logger import get_logger
+@@ -259,12 +260,13 @@ class AccountEmbeddingProvider:
+         except Exception as exc:
+             # The breaker is shared by every call on this account, so only
+             # provider-health failures may trip it. Request-level rejections
+-            # (400 / input too large) are specific to one input, and auth
+-            # errors are surfaced per call instead.
++            # (400 / input too large) are specific to one input, and auth or
++            # quota errors are surfaced per call instead.
+             if classify_api_error(exc) not in {
+                 ERROR_CLASS_AUTH,
+                 ERROR_CLASS_INPUT_TOO_LARGE,
+                 ERROR_CLASS_PERMANENT,
++                ERROR_CLASS_QUOTA_EXCEEDED,
+             }:
+                 resource.breaker.record_failure(exc)
+             raise
 diff --git a/openviking/core/directories.py b/openviking/core/directories.py
 index 6c2a1cd7fd4e43b464ea1671d7e6e8e1719b6486..a266d79fc228ff60b48610dca3f6313c458ea9d5 100644
 --- a/openviking/core/directories.py
@@ -346,10 +378,10 @@ index 0000000000000000000000000000000000000000..1caa993ae5d18aca89eb3393e14675d5
 +    merge_op: immutable
 diff --git a/openviking/retrieve/evidence_embedding.py b/openviking/retrieve/evidence_embedding.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9b1d7faa66d1256682df41f5ca57cb5dd15c9089
+index 0000000000000000000000000000000000000000..facff9b5aa1caf232960b15216970ea22e32a093
 --- /dev/null
 +++ b/openviking/retrieve/evidence_embedding.py
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,167 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Bounded, restart-safe repair of failed raw-evidence embeddings only."""
@@ -391,13 +423,10 @@ index 0000000000000000000000000000000000000000..9b1d7faa66d1256682df41f5ca57cb5d
 +        code = extract_metric_error_code(exc)
 +        if code in {"401", "403"}:
 +            error_class = "auth"
-+        if isinstance(exc, (TimeoutError, ConnectionError)) or code in {
-+            "408",
-+            "500",
-+            "502",
-+            "503",
-+            "504",
-+        }:
++        if error_class == "unknown" and (
++            isinstance(exc, (TimeoutError, ConnectionError))
++            or code in {"408", "500", "502", "503", "504"}
++        ):
 +            error_class = "transient"
 +        retry = error_class == "transient" and attempts < MAX_ATTEMPTS
 +        return None, {
@@ -3770,10 +3799,10 @@ index 0a4f2c5b66d6c33c8a463593f8c7bd911116cb40..0f5009d01538fb7f10c7300d0344dc15
      def _session_skill_extraction_enabled(self) -> bool:
 diff --git a/openviking/session/memory/atomic_facts.py b/openviking/session/memory/atomic_facts.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0c01bb186710c7379cc8083411cb5c6c5edd2592
+index 0000000000000000000000000000000000000000..806fed0afa73814ca5c45a562a2d6a3d1ba2e7a9
 --- /dev/null
 +++ b/openviking/session/memory/atomic_facts.py
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,266 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Source-backed personal assertions that do not depend on named entities."""
@@ -3787,6 +3816,10 @@ index 0000000000000000000000000000000000000000..0c01bb186710c7379cc8083411cb5c6c
 +
 +_PERSONAL = re.compile(
 +    r"\b(?:I|I've|I'm|I'd|I'll|my|mine|we|we've|our)\b|(?:我|我们|我的|我们的|咱们)", re.I
++)
++_IMPLICIT_COMPLETED_QUANTITY = re.compile(
++    r"^(?:(?:(?:到|截至)(?:昨天|今天|目前|现在)(?:为止)?|今年|本月|至今|目前|现在)[，,\s]*)?"
++    r"(?:一共|总共|累计|已经|已)(?:读完|完成)(?:了)?\s*\d+(?:\.\d+)?\s*(?:本|篇)[。！!.\s]*$"
 +)
 +_NUMBER_WORDS = {
 +    "one": 1,
@@ -3888,7 +3921,7 @@ index 0000000000000000000000000000000000000000..0c01bb186710c7379cc8083411cb5c6c
 +    if re.search(r"\b(?:more|additional|another)\b|(?:新增|又增加|再添|额外增加)", quote, re.I):
 +        status = "increment"
 +    elif re.search(
-+        r"\b(?:since|so far|total|count|altogether|already|completed|finished)\b|(?:累计|总共|一共|至今|目前|现在|已完成)",
++        r"\b(?:since|so far|total|count|altogether|already|completed|finished)\b|(?:累计|总共|一共|至今|目前|现在|已(?:经)?(?:完成|读完))",
 +        quote,
 +        re.I,
 +    ):
@@ -3917,7 +3950,7 @@ index 0000000000000000000000000000000000000000..0c01bb186710c7379cc8083411cb5c6c
 +def select_user_facts(
 +    text: str, source_id: str, recorded_at: datetime | None, speaker: str = "user"
 +) -> list[dict]:
-+    """Keep explicit first-person assertions; never promote questions to facts."""
++    """Keep personal assertions and definite, subjectless completed quantities."""
 +    from openviking.session.memory.deterministic_rules import _resolve_dates_in_text
 +
 +    selected = []
@@ -3925,7 +3958,7 @@ index 0000000000000000000000000000000000000000..0c01bb186710c7379cc8083411cb5c6c
 +        text, speaker, source_id, recorded_at, _resolve_dates_in_text, role="user"
 +    ):
 +        quote = fact["source_quotes"][source_id]
-+        if not _PERSONAL.search(quote) or fact["assertion_type"] in {
++        if fact["assertion_type"] in {
 +            "question",
 +            "conditional",
 +            "uncertain",
@@ -3934,6 +3967,12 @@ index 0000000000000000000000000000000000000000..0c01bb186710c7379cc8083411cb5c6c
 +            continue
 +        time = _TIME.search(quote)
 +        quantity = _quantity(quote)
++        if not _PERSONAL.search(quote) and not (
++            fact["assertion_type"] == "fact"
++            and quantity
++            and _IMPLICIT_COMPLETED_QUANTITY.fullmatch(quote)
++        ):
++            continue
 +        if _LOW_VALUE.search(quote) and not (quantity or time):
 +            continue
 +        if _CONVERSATION_OBJECT.search(quote) and not (quantity or time):
@@ -5449,10 +5488,10 @@ index 0000000000000000000000000000000000000000..01958b62b1441dde3cf7fb82bfd197ee
 +# ----------------------------------------------------------------------------
 diff --git a/openviking/session/memory/fact_records.py b/openviking/session/memory/fact_records.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..cbe58fdc70c4cf7de09a768ef416066807cacd22
+index 0000000000000000000000000000000000000000..e1859a57765175ebfd1c7335af5bf20dc3047ba0
 --- /dev/null
 +++ b/openviking/session/memory/fact_records.py
-@@ -0,0 +1,486 @@
+@@ -0,0 +1,488 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Conservative, source-backed assertions; no inferred inverse relationships."""
@@ -5531,7 +5570,9 @@ index 0000000000000000000000000000000000000000..cbe58fdc70c4cf7de09a768ef4160668
 +        return "report"
 +    if re.search(r"\b(?:if|unless|would)\b|如果|假如|要是", sentence, re.I):
 +        return "conditional"
-+    if re.search(r"\b(?:might|may|could|perhaps|maybe|possibly)\b|可能|也许|大概", sentence, re.I):
++    if re.search(
++        r"\b(?:might|may|could|perhaps|maybe|possibly)\b|可能|也许|大概|好像", sentence, re.I
++    ):
 +        return "uncertain"
 +    if re.search(
 +        r"\b(?:not|never|cannot|[a-z]+n['’]t|no longer)\b|没有|并非|不是|未曾"
@@ -6802,7 +6843,7 @@ index 2ab01e8f3af69d04309c915d0ff7d28acbfab878..fdef0176bbff4137efc37a531a713415
                              operation_name=operation_name,
                          )
 diff --git a/openviking/storage/collection_schemas.py b/openviking/storage/collection_schemas.py
-index 2df4d085545c275ca532bd82916d415f295f31c0..273f1291cee885b7dcab89856d5cff81a1aaea7c 100644
+index 2df4d085545c275ca532bd82916d415f295f31c0..6b57152dbcdfbe0d7e322e03cb9edcec77c005fc 100644
 --- a/openviking/storage/collection_schemas.py
 +++ b/openviking/storage/collection_schemas.py
 @@ -13,7 +13,7 @@ import json
@@ -6814,7 +6855,15 @@ index 2df4d085545c275ca532bd82916d415f295f31c0..273f1291cee885b7dcab89856d5cff81
  from dataclasses import dataclass
  from typing import Any, Dict, List, Optional
  
-@@ -507,6 +507,50 @@ class TextEmbeddingHandler(DequeueHandlerBase):
+@@ -52,6 +52,7 @@ from openviking.utils.model_retry import (
+     ERROR_CLASS_AUTH,
+     ERROR_CLASS_INPUT_TOO_LARGE,
+     ERROR_CLASS_PERMANENT,
++    ERROR_CLASS_QUOTA_EXCEEDED,
+ )
+ from openviking.utils.tags import merge_search_tags
+ from openviking.utils.time_utils import get_current_timestamp
+@@ -507,6 +508,50 @@ class TextEmbeddingHandler(DequeueHandlerBase):
          self._breaker_open_last_log_at: Dict[str, float] = {}
          self._breaker_open_log_interval = 30.0
  
@@ -6865,7 +6914,21 @@ index 2df4d085545c275ca532bd82916d415f295f31c0..273f1291cee885b7dcab89856d5cff81
      def _log_breaker_open_reenqueue_summary(self, account_id: str) -> None:
          """Log a throttled warning when embeddings are re-enqueued due to an open circuit breaker."""
          now = time.monotonic()
-@@ -946,20 +990,36 @@ class TextEmbeddingHandler(DequeueHandlerBase):
+@@ -807,10 +852,10 @@ class TextEmbeddingHandler(DequeueHandlerBase):
+                             request_failed_message = error_msg
+                             return ProcessResult.failed(error_msg)
+ 
+-                        if error_class == ERROR_CLASS_AUTH:
++                        if error_class in {ERROR_CLASS_AUTH, ERROR_CLASS_QUOTA_EXCEEDED}:
+                             execute_status = "error"
+-                            # Bad/expired credential: retrying cannot succeed. Fail
+-                            # terminally instead of re-enqueueing, which would cycle
++                            # Bad/expired credentials or exhausted quota cannot
++                            # recover by re-enqueueing, which would cycle
+                             # forever and hold this resource's tree lock and its
+                             # add-resource --wait open. Don't trip the breaker: an open
+                             # breaker re-enqueues later messages and reintroduces the
+@@ -946,20 +991,36 @@ class TextEmbeddingHandler(DequeueHandlerBase):
                      upsert_options = normalize_upsert_options(
                          {**raw_upsert_options, "partial_update": False}
                      )
@@ -6978,6 +7041,29 @@ index cb89b045be5017dcc4bfc65a7b7cf91be01a5409..15fa5f18583d90a574816b3df6a70a8a
      for field, value in overrides.items():
          if field.startswith("_") or field in NON_PORTABLE_VECTOR_RECORD_FIELDS or value is None:
              continue
+diff --git a/openviking/utils/model_retry.py b/openviking/utils/model_retry.py
+index 9b063f6a8108d72973ec0bf6d91bc25be68ad11c..0586c70e4a63095f3dd97b7269732de109ae0760 100644
+--- a/openviking/utils/model_retry.py
++++ b/openviking/utils/model_retry.py
+@@ -9,6 +9,7 @@ import time
+ from typing import Awaitable, Callable, TypeVar
+ 
+ from openviking.pyagfs.exceptions import AGFSNotADirectoryError
++from openviking.storage.errors import EmbeddingConfigurationError
+ from openviking.utils.exceptions import AllCredentialsFailedError
+ 
+ logger = logging.getLogger(__name__)
+@@ -230,7 +231,9 @@ def classify_api_error(error: Exception) -> str:
+         return ERROR_CLASS_UNKNOWN
+ 
+     for exc in (error, getattr(error, "__cause__", None)):
+-        if exc is not None and isinstance(exc, _PERMANENT_IO_ERRORS):
++        if exc is not None and isinstance(
++            exc, (*_PERMANENT_IO_ERRORS, EmbeddingConfigurationError)
++        ):
+             return ERROR_CLASS_PERMANENT
+ 
+     texts = [str(error)]
 diff --git a/openviking/utils/spacy_utils.py b/openviking/utils/spacy_utils.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..823085a2e50e3c53e6b054d76331c2ae8a3ded32
@@ -8085,10 +8171,10 @@ index 0000000000000000000000000000000000000000..2610366fabb18a4d3651faa68ec41ff6
 +    assert (await load_index(fs, INDEX, ctx)).pending_memory_cleanup == []
 diff --git a/tests/session/memory/test_deterministic_extractor.py b/tests/session/memory/test_deterministic_extractor.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1f761483886e56794c1a691d073cdd4b5a582fa
+index 0000000000000000000000000000000000000000..cf709d3c55e64767b329713ceb6e923f7f72e3d8
 --- /dev/null
 +++ b/tests/session/memory/test_deterministic_extractor.py
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,230 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Candidate extraction uses original sources and existing ownership policies."""
@@ -8229,6 +8315,40 @@ index 0000000000000000000000000000000000000000..f1f761483886e56794c1a691d073cdd4
 +
 +
 +@pytest.mark.asyncio
++@pytest.mark.parametrize(
++    "quote",
++    [
++        "我好像把伞落在地铁上了。",
++        "三天前我好像去了医院复查。",
++        "我去年 12 月好像搬到了杭州。",
++    ],
++)
++async def test_chinese_uncertain_statements_are_not_facts_or_events(setup_extractor, quote):
++    result, _ = await extract(setup_extractor, [message(f"[陈晨]: {quote}")])
++    assert not result.errors
++    assert {op.memory_type for op in result.upsert_operations} == {"entities"}
++    entity = result.upsert_operations[0]
++    assert len(entity.memory_fields["fact_records"]) == 1
++    fact = entity.memory_fields["fact_records"][0]
++    assert fact["assertion_type"] == "uncertain"
++    assert fact["predicate"] == "states"
++    assert fact["source_turn_ids"] == ["m1"]
++    assert fact["source_quotes"] == {"m1": quote}
++
++
++@pytest.mark.asyncio
++async def test_chinese_certain_statement_keeps_original_source(setup_extractor):
++    quote = "我把伞落在地铁上了。"
++    result, _ = await extract(setup_extractor, [message(quote)], {"facts"})
++    assert not result.errors
++    assert len(result.upsert_operations) == 1
++    fact = result.upsert_operations[0].memory_fields["fact_records"][0]
++    assert fact["assertion_type"] == "fact"
++    assert fact["source_turn_ids"] == ["m1"]
++    assert fact["source_quotes"] == {"m1": quote}
++
++
++@pytest.mark.asyncio
 +async def test_disabled_types_and_self_scope(setup_extractor):
 +    msg = message("[Caroline]: 我昨天去了北京旅游。")
 +    result, _ = await extract(setup_extractor, [msg], set())
@@ -8287,10 +8407,10 @@ index 0000000000000000000000000000000000000000..f1f761483886e56794c1a691d073cdd4
 +    assert not result.upsert_operations
 diff --git a/tests/session/memory/test_deterministic_facts.py b/tests/session/memory/test_deterministic_facts.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..6b5e43f63e92c6f50357b3cd7c93a0bfcf7941e0
+index 0000000000000000000000000000000000000000..387ea4d6f5b4fb9b8f1278f9eb14fbd4e9999bf1
 --- /dev/null
 +++ b/tests/session/memory/test_deterministic_facts.py
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,190 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Source attribution, stable identities and conservative rule fallback."""
@@ -8383,6 +8503,70 @@ index 0000000000000000000000000000000000000000..6b5e43f63e92c6f50357b3cd7c93a0bf
 +    from openviking.session.memory.atomic_facts import _scope
 +
 +    assert _scope(text) == expected
++
++
++@pytest.mark.parametrize(
++    "text, value, unit",
++    [
++        ("到昨天为止一共读完了 20 本。", 20, "本"),
++        ("已完成 7 篇。", 7, "篇"),
++        ("已经完成 7 篇。", 7, "篇"),
++        ("已读完 20 本。", 20, "本"),
++    ],
++)
++def test_omitted_subject_quantity_keeps_source_unit(monkeypatch, text, value, unit):
++    from openviking.session.memory.atomic_facts import select_user_facts
++
++    monkeypatch.setattr(fact_records, "_parse", lambda text: None)
++    rows = select_user_facts(text, "q1", None, speaker="陈晨")
++
++    assert len(rows) == 1
++    assert rows[0]["quantity"] == {"value": value, "object": unit, "status": "total"}
++    assert rows[0]["fact"]["source_quotes"] == {"q1": text}
++    assert rows[0]["fact"]["subject"] == "陈晨"
++
++
++def test_adjacent_quantity_totals_remain_individual_assertions(monkeypatch):
++    from openviking.session.memory.atomic_facts import select_user_facts
++
++    monkeypatch.setattr(fact_records, "_parse", lambda text: None)
++    text = "我今年已完成4篇论文。已完成 7 篇。"
++    rows = select_user_facts(text, "q2", None)
++
++    assert [row["quantity"] for row in rows] == [
++        {"value": 4, "object": "篇论文", "status": "total"},
++        {"value": 7, "object": "篇", "status": "total"},
++    ]
++    assert len({row["fact"]["id"] for row in rows}) == 2
++    assert rows[1]["fact"]["source_quotes"] == {"q2": "已完成 7 篇。"}
++
++
++@pytest.mark.parametrize(
++    "text",
++    [
++        "已完成任务。",
++        "20 本。",
++        "张三已完成 7 篇。",
++        "已完成 7 篇吗？",
++        "可能已完成 7 篇。",
++        "如果已完成 7 篇就好了。",
++        "听说已完成 7 篇。",
++        "计划完成 7 篇。",
++        "尚未完成 7 篇。",
++    ],
++)
++def test_omitted_subject_requires_definite_personal_quantity(monkeypatch, text):
++    from openviking.session.memory.atomic_facts import select_user_facts
++
++    monkeypatch.setattr(fact_records, "_parse", lambda text: None)
++    assert select_user_facts(text, "q3", None) == []
++
++
++def test_assistant_quantity_is_not_selected_as_suggestion(monkeypatch):
++    from openviking.session.memory.atomic_facts import select_assistant_facts
++
++    monkeypatch.setattr(fact_records, "_parse", lambda text: None)
++    assert select_assistant_facts("到昨天为止一共读完了 20 本。", "", "q4", None) == []
 +
 +
 +def test_alias_matching_does_not_invent_english_entities_without_nlp(monkeypatch):
@@ -8661,10 +8845,10 @@ index 0000000000000000000000000000000000000000..49a029bffe95386497a8492a322575d1
 +    assert await updater.generate_overview("entities", uri, object()) is expected
 diff --git a/tests/session/test_evidence_archiving.py b/tests/session/test_evidence_archiving.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8ef0229239654dffc4ef3935c19c12af30bcf6de
+index 0000000000000000000000000000000000000000..37b3614778116f7697d51c9e8786a8a3ec618123
 --- /dev/null
 +++ b/tests/session/test_evidence_archiving.py
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,392 @@
 +import asyncio
 +from types import SimpleNamespace
 +from unittest.mock import AsyncMock
@@ -8769,6 +8953,36 @@ index 0000000000000000000000000000000000000000..8ef0229239654dffc4ef3935c19c12af
 +    turn = next(iter((await load_index(fs, uri, chat.ctx))._turn_by_id.values()))
 +    assert turn["embedding_state"]["status"] == "failed"
 +    assert turn["embedding_state"]["attempts"] == 1
++    call.assert_awaited_once()
++
++
++@pytest.mark.asyncio
++async def test_configuration_failure_with_transient_cause_is_not_repaired(monkeypatch):
++    from openviking.models.embedder import base
++    from openviking.retrieve.evidence_embedding import repair_embeddings
++    from openviking.storage.errors import EmbeddingConfigurationError
++
++    fs = EvidenceFS()
++    fs._get_embedder = lambda ctx: object()
++    chat = session(fs, "missing-local-model")
++    error = EmbeddingConfigurationError("Local model initialization failed")
++    cause = RuntimeError("503 service unavailable")
++    cause.status_code = 503
++    error.__cause__ = cause
++    call = AsyncMock(side_effect=error)
++    monkeypatch.setattr(base, "embed_compat", call)
++    await chat._append_to_evidence_index(
++        [Message(id="m1", role="user", parts=[TextPart("I planted a tree.")])],
++        chat.uri + "/history/a",
++    )
++    uri = "viking://user/alice/.index/evidence.json"
++    await repair_embeddings(fs, uri, chat.ctx)
++    index = await load_index(fs, uri, chat.ctx)
++    turn = next(iter(index._turn_by_id.values()))
++    assert turn["embedding_state"]["status"] == "failed"
++    assert turn["embedding_state"]["error_class"] == "permanent"
++    assert turn["embedding_state"]["attempts"] == 1
++    assert index.embedding_diagnostics()["failed_embedding"] == 1
 +    call.assert_awaited_once()
 +
 +
@@ -9027,6 +9241,63 @@ index 0000000000000000000000000000000000000000..8ef0229239654dffc4ef3935c19c12af
 +    assert not verify_fact(tampered, index)
 +    index.replace_source("m1", "[Caroline]: I completed 4 articles.", "Caroline", date.isoformat())
 +    assert not verify_fact(fact, index)
+diff --git a/tests/storage/test_collection_schemas.py b/tests/storage/test_collection_schemas.py
+index 61a64378a22444d001eef842233ecf523ebcd69d..c60ef53ae1ab15e34910bf6007451c8af0249842 100644
+--- a/tests/storage/test_collection_schemas.py
++++ b/tests/storage/test_collection_schemas.py
+@@ -25,6 +25,7 @@ from openviking.storage.collection_schemas import (
+ )
+ from openviking.storage.errors import (
+     ConnectionError,
++    EmbeddingConfigurationError,
+     EmbeddingRebuildRequiredError,
+     VikingDBException,
+ )
+@@ -898,6 +899,44 @@ async def test_embedding_auth_error_fails_terminally_without_reenqueue(monkeypat
+     (await handler.breaker()).check()  # breaker not tripped (would raise if open)
+ 
+ 
++@pytest.mark.asyncio
++@pytest.mark.parametrize("failure", ["configuration", "quota"])
++async def test_embedding_setup_and_quota_fail_terminally_without_reenqueue(monkeypatch, failure):
++    import asyncio
++
++    class QueueingDB:
++        is_closing = False
++        has_queue_manager = True
++
++        def __init__(self):
++            self.enqueued = []
++
++        async def enqueue_embedding_msg(self, msg):
++            self.enqueued.append(msg.id)
++
++    class QuotaEmbedder(_DummyEmbedder):
++        async def embed_async(self, text, is_query=False):
++            raise RuntimeError("429 AccountQuotaExceeded")
++
++    config = _DummyConfig(QuotaEmbedder())
++    if failure == "configuration":
++
++        def missing_model():
++            raise EmbeddingConfigurationError("Local embedding model file not found")
++
++        config.embedding.get_embedder = missing_model
++    monkeypatch.setattr("openviking_cli.utils.config.get_openviking_config", lambda: config)
++    db = QueueingDB()
++    handler = TextEmbeddingHandler(db)
++    # More deliveries than the breaker threshold must still fail terminally.
++    for _ in range(6):
++        result = await asyncio.wait_for(handler.on_dequeue(_build_queue_payload()), timeout=1)
++        assert result.outcome is ProcessOutcome.FAILED
++        assert db.enqueued == []
++    if failure == "quota":
++        (await handler.breaker()).check()
++
++
+ @pytest.mark.asyncio
+ @pytest.mark.parametrize("is_query", [True, False])
+ async def test_request_level_400_does_not_trip_account_breaker(monkeypatch, is_query):
 diff --git a/tests/storage/test_memory_embedding_guard.py b/tests/storage/test_memory_embedding_guard.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..290741c780663f291e394e4691f8db6bbff1323e
@@ -9224,3 +9495,36 @@ index 0000000000000000000000000000000000000000..83fe24b4233d02e5866e5ca84c073af8
 +    assert result["status"] == "success"
 +    assert [c["session_id"] for c in calls] == [None, "conversation", "conversation"]
 +    assert [c["message_offset"] for c in calls] == [0, 8, 16]
+diff --git a/tests/unit/test_model_retry.py b/tests/unit/test_model_retry.py
+index cedf5a2d873fa07cbcbe391d7117ce0dc67a7301..1120ad2e61aaf6f4cb2ed2abd386283bc5ab78ae 100644
+--- a/tests/unit/test_model_retry.py
++++ b/tests/unit/test_model_retry.py
+@@ -10,6 +10,7 @@ from openviking.pyagfs.exceptions import (
+     AGFSNotADirectoryError,
+     AGFSTimeoutError,
+ )
++from openviking.storage.errors import EmbeddingConfigurationError
+ from openviking.utils.exceptions import AllCredentialsFailedError
+ from openviking.utils.model_retry import (
+     ERROR_CLASS_AUTH,
+@@ -47,6 +48,20 @@ def test_classify_permanent_filesystem_errors(error_type, message, wrapped):
+     assert classify_api_error(error) == ERROR_CLASS_PERMANENT
+ 
+ 
++@pytest.mark.parametrize("wrapped", [False, True])
++@pytest.mark.parametrize(
++    "message",
++    ["Local embedding model file not found", "Local model setup failed: connection timeout"],
++)
++def test_embedding_configuration_error_is_permanent(message, wrapped):
++    error = EmbeddingConfigurationError(message)
++    if wrapped:
++        wrapper = RuntimeError("embedding initialization failed")
++        wrapper.__cause__ = error
++        error = wrapper
++    assert classify_api_error(error) == ERROR_CLASS_PERMANENT
++
++
+ @pytest.mark.parametrize("wrapped", [False, True])
+ @pytest.mark.parametrize(
+     ("error", "expected"),
