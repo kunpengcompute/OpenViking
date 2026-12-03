@@ -52,6 +52,7 @@ from openviking.utils.model_retry import (
     ERROR_CLASS_AUTH,
     ERROR_CLASS_INPUT_TOO_LARGE,
     ERROR_CLASS_PERMANENT,
+    ERROR_CLASS_QUOTA_EXCEEDED,
 )
 from openviking.utils.tags import merge_search_tags
 from openviking.utils.time_utils import get_current_timestamp
@@ -855,10 +856,10 @@ class TextEmbeddingHandler(DequeueHandlerBase):
                             request_failed_message = error_msg
                             return ProcessResult.failed(error_msg)
 
-                        if error_class == ERROR_CLASS_AUTH:
+                        if error_class in {ERROR_CLASS_AUTH, ERROR_CLASS_QUOTA_EXCEEDED}:
                             execute_status = "error"
-                            # Bad/expired credential: retrying cannot succeed. Fail
-                            # terminally instead of re-enqueueing, which would cycle
+                            # Bad/expired credentials or exhausted quota cannot
+                            # recover by re-enqueueing, which would cycle
                             # forever and hold this resource's tree lock and its
                             # add-resource --wait open. Don't trip the breaker: an open
                             # breaker re-enqueues later messages and reintroduces the

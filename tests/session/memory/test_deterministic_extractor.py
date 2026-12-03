@@ -138,6 +138,40 @@ async def test_chinese_non_occurrences_are_not_events(setup_extractor, text):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "我好像把伞落在地铁上了。",
+        "三天前我好像去了医院复查。",
+        "我去年 12 月好像搬到了杭州。",
+    ],
+)
+async def test_chinese_uncertain_statements_are_not_facts_or_events(setup_extractor, quote):
+    result, _ = await extract(setup_extractor, [message(f"[陈晨]: {quote}")])
+    assert not result.errors
+    assert {op.memory_type for op in result.upsert_operations} == {"entities"}
+    entity = result.upsert_operations[0]
+    assert len(entity.memory_fields["fact_records"]) == 1
+    fact = entity.memory_fields["fact_records"][0]
+    assert fact["assertion_type"] == "uncertain"
+    assert fact["predicate"] == "states"
+    assert fact["source_turn_ids"] == ["m1"]
+    assert fact["source_quotes"] == {"m1": quote}
+
+
+@pytest.mark.asyncio
+async def test_chinese_certain_statement_keeps_original_source(setup_extractor):
+    quote = "我把伞落在地铁上了。"
+    result, _ = await extract(setup_extractor, [message(quote)], {"facts"})
+    assert not result.errors
+    assert len(result.upsert_operations) == 1
+    fact = result.upsert_operations[0].memory_fields["fact_records"][0]
+    assert fact["assertion_type"] == "fact"
+    assert fact["source_turn_ids"] == ["m1"]
+    assert fact["source_quotes"] == {"m1": quote}
+
+
+@pytest.mark.asyncio
 async def test_disabled_types_and_self_scope(setup_extractor):
     msg = message("[Caroline]: 我昨天去了北京旅游。")
     result, _ = await extract(setup_extractor, [msg], set())

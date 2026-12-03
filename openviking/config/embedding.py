@@ -20,11 +20,13 @@ from openviking.utils.model_retry import (
     ERROR_CLASS_AUTH,
     ERROR_CLASS_INPUT_TOO_LARGE,
     ERROR_CLASS_PERMANENT,
+    ERROR_CLASS_QUOTA_EXCEEDED,
     classify_api_error,
 )
 from openviking_cli.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
 
 @dataclass(frozen=True)
 class EmbeddingResourceStatus:
@@ -166,9 +168,7 @@ class AccountEmbeddingProvider:
                     raise RuntimeError("Account embedding provider is closed")
 
             settings = await self._resolver.resolve(account_id)
-            fingerprint = hashlib.sha256(
-                settings.embedding.model_dump_json().encode()
-            ).hexdigest()
+            fingerprint = hashlib.sha256(settings.embedding.model_dump_json().encode()).hexdigest()
             with self._lock:
                 if self._closed:
                     raise RuntimeError("Account embedding provider is closed")
@@ -259,12 +259,13 @@ class AccountEmbeddingProvider:
         except Exception as exc:
             # The breaker is shared by every call on this account, so only
             # provider-health failures may trip it. Request-level rejections
-            # (400 / input too large) are specific to one input, and auth
-            # errors are surfaced per call instead.
+            # (400 / input too large) are specific to one input, and auth or
+            # quota errors are surfaced per call instead.
             if classify_api_error(exc) not in {
                 ERROR_CLASS_AUTH,
                 ERROR_CLASS_INPUT_TOO_LARGE,
                 ERROR_CLASS_PERMANENT,
+                ERROR_CLASS_QUOTA_EXCEEDED,
             }:
                 resource.breaker.record_failure(exc)
             raise

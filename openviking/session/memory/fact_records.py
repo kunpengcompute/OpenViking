@@ -76,7 +76,9 @@ def assertion_type(sentence: str) -> str:
         return "report"
     if re.search(r"\b(?:if|unless|would)\b|如果|假如|要是", sentence, re.I):
         return "conditional"
-    if re.search(r"\b(?:might|may|could|perhaps|maybe|possibly)\b|可能|也许|大概", sentence, re.I):
+    if re.search(
+        r"\b(?:might|may|could|perhaps|maybe|possibly)\b|可能|也许|大概|好像", sentence, re.I
+    ):
         return "uncertain"
     if re.search(
         r"\b(?:not|never|cannot|[a-z]+n['’]t|no longer)\b|没有|并非|不是|未曾"

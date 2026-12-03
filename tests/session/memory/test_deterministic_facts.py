@@ -92,6 +92,70 @@ def test_personal_fact_calendar_scope(text, expected):
     assert _scope(text) == expected
 
 
+@pytest.mark.parametrize(
+    "text, value, unit",
+    [
+        ("到昨天为止一共读完了 20 本。", 20, "本"),
+        ("已完成 7 篇。", 7, "篇"),
+        ("已经完成 7 篇。", 7, "篇"),
+        ("已读完 20 本。", 20, "本"),
+    ],
+)
+def test_omitted_subject_quantity_keeps_source_unit(monkeypatch, text, value, unit):
+    from openviking.session.memory.atomic_facts import select_user_facts
+
+    monkeypatch.setattr(fact_records, "_parse", lambda text: None)
+    rows = select_user_facts(text, "q1", None, speaker="陈晨")
+
+    assert len(rows) == 1
+    assert rows[0]["quantity"] == {"value": value, "object": unit, "status": "total"}
+    assert rows[0]["fact"]["source_quotes"] == {"q1": text}
+    assert rows[0]["fact"]["subject"] == "陈晨"
+
+
+def test_adjacent_quantity_totals_remain_individual_assertions(monkeypatch):
+    from openviking.session.memory.atomic_facts import select_user_facts
+
+    monkeypatch.setattr(fact_records, "_parse", lambda text: None)
+    text = "我今年已完成4篇论文。已完成 7 篇。"
+    rows = select_user_facts(text, "q2", None)
+
+    assert [row["quantity"] for row in rows] == [
+        {"value": 4, "object": "篇论文", "status": "total"},
+        {"value": 7, "object": "篇", "status": "total"},
+    ]
+    assert len({row["fact"]["id"] for row in rows}) == 2
+    assert rows[1]["fact"]["source_quotes"] == {"q2": "已完成 7 篇。"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "已完成任务。",
+        "20 本。",
+        "张三已完成 7 篇。",
+        "已完成 7 篇吗？",
+        "可能已完成 7 篇。",
+        "如果已完成 7 篇就好了。",
+        "听说已完成 7 篇。",
+        "计划完成 7 篇。",
+        "尚未完成 7 篇。",
+    ],
+)
+def test_omitted_subject_requires_definite_personal_quantity(monkeypatch, text):
+    from openviking.session.memory.atomic_facts import select_user_facts
+
+    monkeypatch.setattr(fact_records, "_parse", lambda text: None)
+    assert select_user_facts(text, "q3", None) == []
+
+
+def test_assistant_quantity_is_not_selected_as_suggestion(monkeypatch):
+    from openviking.session.memory.atomic_facts import select_assistant_facts
+
+    monkeypatch.setattr(fact_records, "_parse", lambda text: None)
+    assert select_assistant_facts("到昨天为止一共读完了 20 本。", "", "q4", None) == []
+
+
 def test_alias_matching_does_not_invent_english_entities_without_nlp(monkeypatch):
     monkeypatch.setattr(fact_records, "_parse", lambda text: None)
     assert not alias_in_text("son", "I like this song")

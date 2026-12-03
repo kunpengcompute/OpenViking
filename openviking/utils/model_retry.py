@@ -9,6 +9,7 @@ import time
 from typing import Awaitable, Callable, TypeVar
 
 from openviking.pyagfs.exceptions import AGFSNotADirectoryError
+from openviking.storage.errors import EmbeddingConfigurationError
 from openviking.utils.exceptions import AllCredentialsFailedError
 
 logger = logging.getLogger(__name__)
@@ -230,7 +231,9 @@ def classify_api_error(error: Exception) -> str:
         return ERROR_CLASS_UNKNOWN
 
     for exc in (error, getattr(error, "__cause__", None)):
-        if exc is not None and isinstance(exc, _PERMANENT_IO_ERRORS):
+        if exc is not None and isinstance(
+            exc, (*_PERMANENT_IO_ERRORS, EmbeddingConfigurationError)
+        ):
             return ERROR_CLASS_PERMANENT
 
     texts = [str(error)]
