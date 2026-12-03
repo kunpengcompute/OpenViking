@@ -1,6 +1,6 @@
 # 鲲鹏 950 记忆读写路径优化（POC）
 
-本文说明 OpenViking 0.5.0 在鲲鹏 950（aarch64）上的记忆读写路径优化。代码见 [PR #31](https://gitcode.com/boostkit/OpenViking/pull/31)，补丁位于 [patches/OpenViking\_V0.5.0/kunpeng950-memory-path-optimization.patch](../../../patches/OpenViking_V0.5.0/kunpeng950-memory-path-optimization.patch)，评测方法见[最佳实践](best_practices.md)。文中引用的 `benchmark-scripts/950/`、`benchmark-scripts/AMD/` 位于 [PR #32](https://gitcode.com/boostkit/OpenViking/pull/32)，该 PR 合入 `dev_v5.0_for_poc_261230` 后即在仓库根目录的 `benchmark-scripts/` 下；本 PR 只含文档与 patch。
+本文说明 OpenViking 0.5.0 在鲲鹏 950（aarch64）上的记忆读写路径优化。代码见 [PR #31](https://gitcode.com/boostkit/OpenViking/pull/31)，补丁位于 [patches/OpenViking\_V0.5.0\_POC/kunpeng950-memory-path-optimization.patch](../../../patches/OpenViking_V0.5.0_POC/kunpeng950-memory-path-optimization.patch)，同目录 `SHA256SUMS` 记录该补丁的 SHA-256，下载后可在该目录执行 `sha256sum -c SHA256SUMS` 校验，评测方法见[最佳实践](best_practices.md)。文中引用的 `benchmark-scripts/950/`、`benchmark-scripts/AMD/` 位于 [PR #32](https://gitcode.com/boostkit/OpenViking/pull/32)，该 PR 合入 `dev_v5.0_for_poc_261230` 后即在仓库根目录的 `benchmark-scripts/` 下；本 PR 只含文档与 patch。
 
 ## 1. 背景
 
