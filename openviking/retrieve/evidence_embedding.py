@@ -39,13 +39,10 @@ async def embed_turn(embedder, text, *, attempts, timeout=None):
         code = extract_metric_error_code(exc)
         if code in {"401", "403"}:
             error_class = "auth"
-        if isinstance(exc, (TimeoutError, ConnectionError)) or code in {
-            "408",
-            "500",
-            "502",
-            "503",
-            "504",
-        }:
+        if error_class == "unknown" and (
+            isinstance(exc, (TimeoutError, ConnectionError))
+            or code in {"408", "500", "502", "503", "504"}
+        ):
             error_class = "transient"
         retry = error_class == "transient" and attempts < MAX_ATTEMPTS
         return None, {

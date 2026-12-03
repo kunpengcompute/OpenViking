@@ -10,6 +10,7 @@ from openviking.pyagfs.exceptions import (
     AGFSNotADirectoryError,
     AGFSTimeoutError,
 )
+from openviking.storage.errors import EmbeddingConfigurationError
 from openviking.utils.exceptions import AllCredentialsFailedError
 from openviking.utils.model_retry import (
     ERROR_CLASS_AUTH,
@@ -42,6 +43,20 @@ def test_classify_permanent_filesystem_errors(error_type, message, wrapped):
     error = error_type(message)
     if wrapped:
         wrapper = RuntimeError("storage operation failed")
+        wrapper.__cause__ = error
+        error = wrapper
+    assert classify_api_error(error) == ERROR_CLASS_PERMANENT
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize(
+    "message",
+    ["Local embedding model file not found", "Local model setup failed: connection timeout"],
+)
+def test_embedding_configuration_error_is_permanent(message, wrapped):
+    error = EmbeddingConfigurationError(message)
+    if wrapped:
+        wrapper = RuntimeError("embedding initialization failed")
         wrapper.__cause__ = error
         error = wrapper
     assert classify_api_error(error) == ERROR_CLASS_PERMANENT

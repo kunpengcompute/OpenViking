@@ -106,6 +106,36 @@ async def test_permanent_embedding_error_stays_failed_without_retry(monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_configuration_failure_with_transient_cause_is_not_repaired(monkeypatch):
+    from openviking.models.embedder import base
+    from openviking.retrieve.evidence_embedding import repair_embeddings
+    from openviking.storage.errors import EmbeddingConfigurationError
+
+    fs = EvidenceFS()
+    fs._get_embedder = lambda ctx: object()
+    chat = session(fs, "missing-local-model")
+    error = EmbeddingConfigurationError("Local model initialization failed")
+    cause = RuntimeError("503 service unavailable")
+    cause.status_code = 503
+    error.__cause__ = cause
+    call = AsyncMock(side_effect=error)
+    monkeypatch.setattr(base, "embed_compat", call)
+    await chat._append_to_evidence_index(
+        [Message(id="m1", role="user", parts=[TextPart("I planted a tree.")])],
+        chat.uri + "/history/a",
+    )
+    uri = "viking://user/alice/.index/evidence.json"
+    await repair_embeddings(fs, uri, chat.ctx)
+    index = await load_index(fs, uri, chat.ctx)
+    turn = next(iter(index._turn_by_id.values()))
+    assert turn["embedding_state"]["status"] == "failed"
+    assert turn["embedding_state"]["error_class"] == "permanent"
+    assert turn["embedding_state"]["attempts"] == 1
+    assert index.embedding_diagnostics()["failed_embedding"] == 1
+    call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["delete", "correct"])
 async def test_repair_does_not_restore_deleted_or_corrected_vectors(monkeypatch, change):
     from openviking.models.embedder import base

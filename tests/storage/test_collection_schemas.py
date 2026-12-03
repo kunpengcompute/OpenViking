@@ -25,6 +25,7 @@ from openviking.storage.collection_schemas import (
 )
 from openviking.storage.errors import (
     ConnectionError,
+    EmbeddingConfigurationError,
     EmbeddingRebuildRequiredError,
     VikingDBException,
 )
@@ -896,6 +897,44 @@ async def test_embedding_auth_error_fails_terminally_without_reenqueue(monkeypat
     )
     assert vikingdb.enqueued == []  # terminal: not re-enqueued
     (await handler.breaker()).check()  # breaker not tripped (would raise if open)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["configuration", "quota"])
+async def test_embedding_setup_and_quota_fail_terminally_without_reenqueue(monkeypatch, failure):
+    import asyncio
+
+    class QueueingDB:
+        is_closing = False
+        has_queue_manager = True
+
+        def __init__(self):
+            self.enqueued = []
+
+        async def enqueue_embedding_msg(self, msg):
+            self.enqueued.append(msg.id)
+
+    class QuotaEmbedder(_DummyEmbedder):
+        async def embed_async(self, text, is_query=False):
+            raise RuntimeError("429 AccountQuotaExceeded")
+
+    config = _DummyConfig(QuotaEmbedder())
+    if failure == "configuration":
+
+        def missing_model():
+            raise EmbeddingConfigurationError("Local embedding model file not found")
+
+        config.embedding.get_embedder = missing_model
+    monkeypatch.setattr("openviking_cli.utils.config.get_openviking_config", lambda: config)
+    db = QueueingDB()
+    handler = TextEmbeddingHandler(db)
+    # More deliveries than the breaker threshold must still fail terminally.
+    for _ in range(6):
+        result = await asyncio.wait_for(handler.on_dequeue(_build_queue_payload()), timeout=1)
+        assert result.outcome is ProcessOutcome.FAILED
+        assert db.enqueued == []
+    if failure == "quota":
+        (await handler.breaker()).check()
 
 
 @pytest.mark.asyncio

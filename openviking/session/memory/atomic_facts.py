@@ -12,6 +12,10 @@ from openviking.session.memory.fact_records import _parse, make_fact_records
 _PERSONAL = re.compile(
     r"\b(?:I|I've|I'm|I'd|I'll|my|mine|we|we've|our)\b|(?:我|我们|我的|我们的|咱们)", re.I
 )
+_IMPLICIT_COMPLETED_QUANTITY = re.compile(
+    r"^(?:(?:(?:到|截至)(?:昨天|今天|目前|现在)(?:为止)?|今年|本月|至今|目前|现在)[，,\s]*)?"
+    r"(?:一共|总共|累计|已经|已)(?:读完|完成)(?:了)?\s*\d+(?:\.\d+)?\s*(?:本|篇)[。！!.\s]*$"
+)
 _NUMBER_WORDS = {
     "one": 1,
     "two": 2,
@@ -112,7 +116,7 @@ def _quantity(quote: str) -> dict | None:
     if re.search(r"\b(?:more|additional|another)\b|(?:新增|又增加|再添|额外增加)", quote, re.I):
         status = "increment"
     elif re.search(
-        r"\b(?:since|so far|total|count|altogether|already|completed|finished)\b|(?:累计|总共|一共|至今|目前|现在|已完成)",
+        r"\b(?:since|so far|total|count|altogether|already|completed|finished)\b|(?:累计|总共|一共|至今|目前|现在|已(?:经)?(?:完成|读完))",
         quote,
         re.I,
     ):
@@ -141,7 +145,7 @@ def _scope(quote: str) -> str | None:
 def select_user_facts(
     text: str, source_id: str, recorded_at: datetime | None, speaker: str = "user"
 ) -> list[dict]:
-    """Keep explicit first-person assertions; never promote questions to facts."""
+    """Keep personal assertions and definite, subjectless completed quantities."""
     from openviking.session.memory.deterministic_rules import _resolve_dates_in_text
 
     selected = []
@@ -149,7 +153,7 @@ def select_user_facts(
         text, speaker, source_id, recorded_at, _resolve_dates_in_text, role="user"
     ):
         quote = fact["source_quotes"][source_id]
-        if not _PERSONAL.search(quote) or fact["assertion_type"] in {
+        if fact["assertion_type"] in {
             "question",
             "conditional",
             "uncertain",
@@ -158,6 +162,12 @@ def select_user_facts(
             continue
         time = _TIME.search(quote)
         quantity = _quantity(quote)
+        if not _PERSONAL.search(quote) and not (
+            fact["assertion_type"] == "fact"
+            and quantity
+            and _IMPLICIT_COMPLETED_QUANTITY.fullmatch(quote)
+        ):
+            continue
         if _LOW_VALUE.search(quote) and not (quantity or time):
             continue
         if _CONVERSATION_OBJECT.search(quote) and not (quantity or time):
