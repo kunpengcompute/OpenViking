@@ -243,12 +243,9 @@ class ContextAssembler:
                 user_index,
             )
             cutoff = min(cutoff, latest)
-        while cutoff:
-            try:
-                validate_tool_pairs(messages[:cutoff])
-                break
-            except ValueError:
-                cutoff -= 1
+        # The full sequence is valid, so a cutoff on a tool result splits its group.
+        while 0 < cutoff < len(messages) and isinstance(messages[cutoff], ToolMessage):
+            cutoff -= 1
         archived = sum(end <= cutoff for _, end in ranges)
         return ContextRefreshPlan(
             context.archive_id,
