@@ -449,7 +449,7 @@ class SessionEngine:
                 if retryable_write(exc):
                     # Zero confirmed writes plus a pre-send failure proves that
                     # the saved cursor is still valid after retry exhaustion.
-                    exc.ov_state_consistent = True  # type: ignore[attr-defined]
+                    exc.ov_checkpoint_reusable = True  # type: ignore[attr-defined]
                 raise
             if not isinstance(result, WriteResult):
                 raise TypeError("MessageWriterBase.write must return WriteResult")
@@ -964,7 +964,8 @@ class SessionEngine:
         keep: int,
     ) -> dict[str, Any]:
         if policy:
-            assert pending_tokens is not None
+            if pending_tokens is None:
+                raise ContextReadError("Commit policy requires a pending token count")
             try:
                 committed = await policy.commit(
                     context.session_id,

@@ -343,19 +343,33 @@ class AsyncHTTPClient(BaseClient):
         # Gateways can reject credentials without the OV JSON error envelope.
         if response.status_code in (401, 403):
             try:
-                error = response.json().get("error", {})
-            except (ValueError, AttributeError):
-                error = {}
-            if isinstance(error, dict) and error.get("code") in (
-                "UNAUTHENTICATED",
-                "PERMISSION_DENIED",
-            ):
-                # Preserve the service's message and resource details when available.
-                self._raise_exception(error)
-        if response.status_code == 401:
-            raise UnauthenticatedError("OpenViking request failed: HTTP 401")
-        if response.status_code == 403:
-            raise PermissionDeniedError("OpenViking request failed: HTTP 403")
+                payload = response.json()
+            except ValueError:
+                reason = "response body is not valid JSON"
+            else:
+                if isinstance(payload, dict):
+                    error = payload.get("error")
+                    if isinstance(error, dict) and error.get("code") in (
+                        "UNAUTHENTICATED",
+                        "PERMISSION_DENIED",
+                    ):
+                        # Preserve the service's message and resource details when available.
+                        self._raise_exception(error)
+                    reason = "no recognized OpenViking authentication error"
+                else:
+                    reason = "JSON response is not an object"
+
+            diagnostics = [reason]
+            if content_type := response.headers.get("Content-Type"):
+                diagnostics.append(f"Content-Type={content_type!r}")
+            if request_id := response.headers.get("X-Request-ID"):
+                diagnostics.append(f"X-Request-ID={request_id!r}")
+            message = (
+                f"OpenViking request failed: HTTP {response.status_code} ({', '.join(diagnostics)})"
+            )
+            if response.status_code == 401:
+                raise UnauthenticatedError(message)
+            raise PermissionDeniedError(message)
         try:
             data = response.json()
         except Exception:

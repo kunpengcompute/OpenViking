@@ -13,11 +13,12 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 from examples.deepagents_ov_context.chat.config import ChatOVPolicy
 from examples.deepagents_ov_context.chat.ov_resilience import _RecallDeadlineReader
+from examples.deepagents_ov_context.chat.profiles import OVReadLimits
 from openviking.integrations.langchain.ov_context.errors import IdentityMismatchError
 from openviking.integrations.langchain.ov_context.reader import RecallResult
 
 from .chat_model_support import NoToolModel
-from .test_chat_api import parse_events
+from .test_chat_api import new_session, parse_events
 from .test_chat_resilience import new
 
 
@@ -150,6 +151,70 @@ async def test_recall_budget_uses_remaining_preparation_time(resilient_chat, mon
     assert events[-1][0] == "done", response.text
     assert not events[-1][1]["context"]["ov_degraded"]
     assert len(server.messages) == 2
+
+
+@pytest.mark.parametrize("search_mode", ["find", "context"])
+async def test_recall_capacity_is_held_until_the_underlying_read_finishes(
+    resilient_chat, monkeypatch, search_mode
+):
+    client, runtime, server = resilient_chat
+    runtime.settings = replace(
+        runtime.settings,
+        ov_policy=ChatOVPolicy(io_timeout=0.3),
+        reader_config=replace(runtime.settings.reader_config, search_mode=search_mode),
+    )
+    monkeypatch.setattr(runtime, "ov_read_limits", OVReadLimits(recall=1, context=1))
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+    searches = []
+
+    async def fault(request):
+        if request.url.path == "/api/v1/search/find":
+            searches.append(asyncio.current_task())
+            if len(searches) == 1:
+                while not release.is_set():
+                    try:
+                        await release.wait()
+                    except asyncio.CancelledError:
+                        cancelled.set()
+
+    server.fault = fault
+
+    async def turn(sid, message):
+        response = await asyncio.wait_for(
+            client.post("/api/chat", json={"session_id": sid, "message": message}), 5
+        )
+        events = parse_events(response.text)
+        assert events[-1][0] == "done", response.text
+        return [data for event, data in events if event == "stage"]
+
+    first = await new(client)
+    second = await new_session(client, execution={"memory_recall_retry_attempts": 1})
+    try:
+        first_stages = await turn(first, "first query")
+        assert any(
+            stage.get("name") == "memory.recall" and stage.get("status") == "timeout"
+            for stage in first_stages
+        )
+        await asyncio.wait_for(cancelled.wait(), 1)
+        assert len(searches) == 1 and not searches[0].done()
+
+        context_reads = server.counts["context"]
+        second_stages = await turn(second, "second query")
+        assert len(searches) == 1
+        assert server.counts["context"] > context_reads
+        assert any(
+            stage.get("name") == "memory_recall_result"
+            and stage["stats"]["skipped_reason"] == "recall_capacity"
+            for stage in second_stages
+        )
+        assert not any(stage.get("name") == "memory_recall_retry" for stage in second_stages)
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*searches, return_exceptions=True), 1)
+
+    await turn(second, "third query")
+    assert len(searches) > 1
 
 
 async def test_recall_deadline_is_task_local_and_discards_late_result():

@@ -267,7 +267,10 @@ class OpenVikingStore(BaseStore):
         for pattern in ("*.json", "**/*.json"):
             try:
                 result = call_openviking(self._client(), "glob", pattern=pattern, uri=base_uri)
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "OpenVikingStore glob failed for pattern %s (%s)", pattern, type(exc).__name__
+                )
                 continue
             for uri in _extract_uris(result):
                 if uri not in seen:

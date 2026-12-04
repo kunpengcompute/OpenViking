@@ -98,6 +98,24 @@ def test_retriever_keeps_peer_id_out_of_retrieval():
     assert "peer_id" not in client.find_calls[-1]
 
 
+def test_retriever_logs_content_read_failure_and_uses_summary(caplog):
+    class MissingContentClient(InMemoryOpenVikingClient):
+        def read(self, uri: str) -> str:
+            raise FileNotFoundError(uri)
+
+    uri = "viking://resources/runbooks/release.md"
+    summary = "Release notes mention LangChain."
+    client = MissingContentClient({uri: summary})
+    retriever = OpenVikingRetriever(client=client, content_mode="read")
+
+    docs = retriever.invoke("LangChain")
+
+    assert [doc.page_content for doc in docs] == [summary]
+    assert "OpenViking document content unavailable. Using search summary" in caplog.text
+    assert "FileNotFoundError" in caplog.text
+    assert uri not in caplog.text
+
+
 def test_create_openviking_tools_exposes_common_viking_primitives():
     client = InMemoryOpenVikingClient(
         {"viking://user/memories/profile.md": "The user likes LangGraph agents."}
@@ -1082,6 +1100,21 @@ def test_langgraph_store_round_trip_and_semantic_search():
     assert semantic[0].value["color"] == "azure"
 
     assert store.list_namespaces(prefix=("users",)) == [("users", "ada")]
+
+
+def test_langgraph_store_logs_glob_failure_and_continues(caplog):
+    class PartialGlobClient(InMemoryOpenVikingClient):
+        def glob(self, pattern: str, uri: str = "viking://") -> dict[str, Any]:
+            if pattern == "*.json":
+                raise OSError(uri)
+            return super().glob(pattern, uri)
+
+    store = OpenVikingStore(client=PartialGlobClient())
+    store.put(("users", "ada"), "preferences", {"color": "azure"})
+
+    assert store.list_namespaces(prefix=("users",)) == [("users", "ada")]
+    assert "OpenVikingStore glob failed for pattern *.json (OSError)" in caplog.text
+    assert "viking://" not in caplog.text
 
 
 def test_langgraph_store_semantic_search_keeps_peer_id_out_of_retrieval():

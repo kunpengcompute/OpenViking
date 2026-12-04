@@ -22,6 +22,7 @@ from openviking.integrations.langchain.middleware import (
 )
 from openviking.integrations.langchain.ov_context import (
     ContextBudgetExceeded,
+    ContextReadError,
     LatencySamples,
     Metrics,
     OVContext,
@@ -225,6 +226,25 @@ async def test_recall_auth_failure_never_invokes_model(env: tuple[Any, ...], sta
     with pytest.raises(OVHTTPError):
         await call(mw, state, env[4], runtime(env))
     assert state == before
+
+
+@pytest.mark.parametrize("original_user", [None, AIMessage(content="unexpected message")])
+async def test_recall_rejects_invalid_checkpoint_user(
+    env: tuple[Any, ...], original_user: BaseMessage | None
+) -> None:
+    reader = Reader()
+    mw = make(env, reader)
+    state = {"messages": env[4].messages}
+    state.update(await mw.abefore_agent(state, runtime(env)))
+    state["ov_context"]["original_user"] = original_user
+
+    async def handler(request):
+        pytest.fail("Invalid checkpoint must prevent the model call")
+
+    request = env[4].override(state=state, runtime=runtime(env))
+    with pytest.raises(ContextReadError, match="valid original user message"):
+        await mw.awrap_model_call(request, handler)
+    assert not reader.queries
 
 
 class SessionClient:

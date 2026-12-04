@@ -4,6 +4,7 @@
 """Offline contracts through the real reader, SDK, router and search service."""
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,14 +13,23 @@ import pytest
 from openviking.client.local import LocalClient
 from openviking.models.embedder.base import embed_compat
 from openviking.models.embedder.query_cache import query_embed_cache_scope
+from openviking.retrieve.context_assembler import pipeline
 from openviking.retrieve.intent_analyzer import IntentAnalyzer
 from openviking.utils.token_estimation import estimate_text_tokens
 from openviking_cli.client.identity import OVIdentity
 from openviking_cli.client.sync_http import SyncHTTPClient
-from openviking_cli.exceptions import InvalidArgumentError, PermissionDeniedError
+from openviking_cli.exceptions import InvalidArgumentError, PermissionDeniedError, UnavailableError
 from openviking_cli.retrieve.context import ContextSearchOptions, RecallPolicy
 from openviking_cli.retrieve.types import ContextType, FindResult, MatchedContext
 from tests.ov_context_support.recall_api import Embedder, context, hit
+
+
+@pytest.fixture
+def pipeline_caplog(monkeypatch, caplog):
+    logger = logging.getLogger(pipeline.__name__)
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    return caplog
 
 
 async def test_context_with_session_id_bypasses_history_on_server_and_local(api):
@@ -217,7 +227,7 @@ async def test_legacy_list_still_dispatches_to_old_search(api):
 @pytest.mark.parametrize("summary_detail", ["abstract", "overview"])
 @pytest.mark.parametrize("read_failure", ["error", "empty"])
 async def test_read_failure_falls_back_to_actual_summary_detail(
-    api, detail, summary_detail, read_failure
+    api, detail, summary_detail, read_failure, pipeline_caplog
 ):
     fs, _, sdk = api
     fs.categories = {}
@@ -232,13 +242,23 @@ async def test_read_failure_falls_back_to_actual_summary_detail(
     ]
     fs.body = ""
     if read_failure == "error":
-        fs.read_error = RuntimeError("unavailable")
+        fs.read_error = UnavailableError(reason="private backend detail")
+        fs.read_error.__cause__ = TimeoutError("private backend cause")
     result = await sdk.search("q", mode="context", quotas={"experiences": 1}, detail=detail)
     assert len(result["entries"]) == len(fs.reads) == 1
     assert result["entries"][0]["text"] == "Fallback summary."
     assert result["entries"][0]["detail"] == summary_detail
     assert f'detail="{summary_detail}"' in result["rendered"]
     assert bool(result["stats"]["read_errors"]) == (read_failure == "error")
+    logs = [record for record in pipeline_caplog.records if record.name == pipeline.__name__]
+    assert len(logs) == (1 if read_failure == "error" else 0)
+    if logs:
+        assert logs[0].levelno == logging.WARNING
+        message = logs[0].getMessage()
+        assert "Context body read failed" in message and "summary fallback" in message
+        assert "error=UnavailableError, code=UNAVAILABLE, cause=TimeoutError" in message
+        assert "source=recall_api.py:" in message
+        assert "private" not in message and "viking://" not in message
     exact_budget = estimate_text_tokens(result["rendered"])
     assert result["stats"]["used_tokens"] == exact_budget
     assert result["stats"]["used_chars"] == len(result["rendered"])
@@ -492,13 +512,22 @@ async def test_multiple_policy_scopes_preserve_custom_memories_and_share_embeddi
     assert len(fs.calls) == 2 and fs.embedder.calls == 1
 
 
-async def test_context_scope_failure_preserves_usable_results_and_diagnostics(api, monkeypatch):
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (RuntimeError("private backend detail"), "-"),
+        (UnavailableError(reason="private backend detail"), "UNAVAILABLE"),
+    ],
+)
+async def test_context_scope_failure_preserves_usable_results_and_diagnostics(
+    api, monkeypatch, pipeline_caplog, error, code
+):
     fs, _, sdk = api
     original = fs.find
 
     async def find(query, *, target_uri, **kwargs):
         if target_uri.endswith("/unavailable"):
-            raise RuntimeError("offline scope")
+            raise error from TimeoutError("private backend cause")
         return await original(query, target_uri=target_uri, **kwargs)
 
     monkeypatch.setattr(fs, "find", find)
@@ -508,9 +537,32 @@ async def test_context_scope_failure_preserves_usable_results_and_diagnostics(ap
             "viking://user/alice/memories/cases",
         )
     )
-    result = await sdk.search("q", mode="context", recall_policy=policy.model_dump())
+    result = await sdk.search("private query", mode="context", recall_policy=policy.model_dump())
     assert len(result["entries"]) == 1
-    assert result["stats"]["retrieval_errors"] == ["RuntimeError"]
+    error_type = type(error).__name__
+    assert result["stats"]["retrieval_errors"] == [error_type]
+    logs = [
+        record.getMessage()
+        for record in pipeline_caplog.records
+        if record.name == pipeline.__name__
+    ]
+    assert len(logs) == 1
+    assert "Context find failed" in logs[0] and "skipping search scope" in logs[0]
+    assert f"error={error_type}, code={code}, cause=TimeoutError" in logs[0]
+    assert "source=test_context_search.py:" in logs[0]
+    assert "private" not in logs[0]
+    assert "viking://" not in logs[0]
+
+
+@pytest.mark.parametrize(
+    "error_type", [AttributeError, TypeError, NotImplementedError, RecursionError, PermissionError]
+)
+async def test_context_search_propagates_unexpected_find_errors(api, error_type):
+    fs, service, _ = api
+    fs.error = error_type("unexpected search failure")
+    with pytest.raises(error_type) as caught:
+        await service.search.search("q", ctx=context(), mode="context", quotas={"events": 1})
+    assert caught.value is fs.error
 
 
 @pytest.mark.parametrize("operation", ["find", "read"])

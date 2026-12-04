@@ -55,7 +55,7 @@ _CJK_STOPWORDS = {
     "请帮",
 }
 _URL = re.compile(r"(?:https?|viking)://[^\s<>\"')]+", re.I)
-_FILE = re.compile(r"(?<!\w)[\w./-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}(?!\w)")
+_FILE = re.compile(r"(?<![\w./-])[\w./-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}(?!\w)")
 _FILE_LOOKUP = re.compile(
     r"查找|搜索|检索|寻找|读取|打开|找到|\b(?:read|open|find|search|locate)\b", re.I
 )
