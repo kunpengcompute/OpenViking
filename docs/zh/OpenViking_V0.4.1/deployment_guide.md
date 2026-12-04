@@ -9,7 +9,7 @@
 - 镜像构建建议：4 个物理核、8 GiB 内存、30 GiB 可用空间。构建过程使用 C/C++、Rust 和 Python 工具链。
 - 网络：部署环境可访问源码、镜像及软件包源；运行环境可访问配套的生成模型与 Embedding 服务。
 - 软件：宿主机 Docker Engine、Git、Python 3.10+；容器内 Python 3.11、Rust 1.91.1。交付源码的 `pyproject.toml` 在 `[project.optional-dependencies]` 下定义了名为 `deepagents` 的可选依赖组，包含 DeepAgents、LangChain、LangGraph 和 SQLite checkpoint 支持。
-- 认证：OV 使用 `trusted`，应用校验 account、user 和 actor peer 后，通过每次请求携带身份。
+- 认证：OV 使用 `trusted`，应用校验 account、user 和 actor peer 后，通过每次请求携带身份标识。
 
 安装宿主机依赖并启用 Docker：
 
@@ -151,6 +151,6 @@ docker logs --tail 100 openviking-context
 
 确认结果：两个接口均返回 HTTP 200。`/health` 返回 JSON 中的 `status` 为 `ok`、`healthy` 为 `true`；`/ready` 返回 JSON 中的 `status` 为 `ready`，表示基础组件已就绪。`/ready` 返回 HTTP 503 时，根据响应中的 `reason` 或 `checks` 及容器日志排查。
 
-`--cpus=2` 为逻辑 CPU 时间配额。按物理核分配时，通过 `lscpu -e=CPU,CORE,SOCKET` 选择同一物理核对应的逻辑 CPU，并增加 `--cpuset-cpus=所选CPU列表`。跨主机访问时，将发布地址设置为应用可达的内网地址，并通过网络访问控制和 HTTPS 入口提供服务。
+`--cpus=2` 为逻辑 CPU 时间配额。按物理核分配时，通过 `lscpu -e=CPU,CORE,SOCKET` 选择同一物理核对应的逻辑 CPU，并增加 `--cpuset-cpus=所选CPU列表`。跨主机访问时，将发布地址设置为应用可达局域网地址，并通过网络访问控制和 HTTPS 入口提供服务。
 
 `/health` 验证进程存活，`/ready` 验证基础组件就绪；模型访问、写入、提交和召回由 Quick Start 验证。
