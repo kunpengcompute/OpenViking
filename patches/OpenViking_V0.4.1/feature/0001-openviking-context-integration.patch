@@ -586,7 +586,7 @@ index 9af0893c743ea664236d893a380f0c6dd657036d..6883ca9d6cc1780a72b59d10e48332df
  
  
 diff --git a/openviking/integrations/langchain/middleware.py b/openviking/integrations/langchain/middleware.py
-index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc139dd825 100644
+index d3038b70b8fea42ebdd9032e50c196f26cf7225a..9f0cf349d4e695c9c484bee13424e5f7cadadfbe 100644
 --- a/openviking/integrations/langchain/middleware.py
 +++ b/openviking/integrations/langchain/middleware.py
 @@ -4,27 +4,35 @@
@@ -628,7 +628,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
      OpenVikingConnection,
      apply_commit_policy,
      call_openviking,
-@@ -37,10 +45,42 @@ from openviking.integrations.langchain.context import (
+@@ -37,10 +45,43 @@ from openviking.integrations.langchain.context import (
      OpenVikingSessionContextAssembler,
  )
  from openviking.integrations.langchain.history import langchain_message_to_openviking
@@ -644,6 +644,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
 +from openviking.integrations.langchain.ov_context.errors import (
 +    ContextBudgetExceeded,
 +    ContextHistoryBudgetError,
++    ContextReadError,
 +    IdentityMismatchError,
 +)
 +from openviking.integrations.langchain.ov_context.identity import OVIdentity, RunIdentity, valid_id
@@ -671,7 +672,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
  _SESSION_ID_ERROR = (
      "OpenVikingContextMiddleware requires a LangGraph session id. Pass "
      'config={"configurable": {"thread_id": "..."}}, set state["session_id"], '
-@@ -48,14 +88,15 @@ _SESSION_ID_ERROR = (
+@@ -48,14 +89,15 @@ _SESSION_ID_ERROR = (
  )
  
  
@@ -692,7 +693,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
      def __init__(
          self,
          *,
-@@ -63,6 +104,9 @@ class OpenVikingContextMiddleware(AgentMiddleware):
+@@ -63,6 +105,9 @@ class OpenVikingContextMiddleware(AgentMiddleware):
          retriever: OpenVikingRetriever | None = None,
          url: str | None = None,
          api_key: str | None = None,
@@ -702,7 +703,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
          account: str | None = None,
          user: str | None = None,
          user_id: str | None = None,
-@@ -73,20 +117,48 @@ class OpenVikingContextMiddleware(AgentMiddleware):
+@@ -73,20 +118,48 @@ class OpenVikingContextMiddleware(AgentMiddleware):
          peer_id: str | None = None,
          score_threshold: float | None = None,
          token_budget: int = 128_000,
@@ -754,7 +755,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
              account=account,
              user=user,
              user_id=user_id,
-@@ -126,16 +198,472 @@ class OpenVikingContextMiddleware(AgentMiddleware):
+@@ -126,16 +199,479 @@ class OpenVikingContextMiddleware(AgentMiddleware):
              include_recall=True,
              recall_header=recall_header,
          )
@@ -891,16 +892,12 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
 +                wrote = True
 +                await engine.write(context, raw, peer_id, identity=identity.sdk_identity)
 +            except BaseException as exc:
-+                if not wrote and engine.config.retry_attempts > 0:
-+                    # No write was attempted, so OV and the checkpoint still
-+                    # agree. With retries enabled the host may retry without
-+                    # a restore; retry_attempts=0 keeps the legacy behaviour.
-+                    try:
-+                        exc.ov_state_consistent = True  # type: ignore[attr-defined]
-+                    except Exception:
-+                        pass
 +                engine.invalidate_tokens(context)
 +                engine.active.pop(context.session_key, None)
++                if not wrote and engine.config.retry_attempts > 0:
++                    # The message writer has not been called. With retries
++                    # enabled, the host may reuse the saved checkpoint after cleanup.
++                    exc.ov_checkpoint_reusable = True  # type: ignore[attr-defined]
 +                raise
 +            return {"ov_context": context.to_state()}
 +
@@ -1069,14 +1066,25 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
 +                or engine.config.context_failure == "raise"
 +            ):
 +                raise
++            logger.warning(
++                "OV summary check failed; using cached context and marking it for reload "
++                "session_id=%s run_id=%s error_type=%s",
++                context.session_id,
++                context.run_id,
++                type(exc).__name__,
++            )
 +            context.context_status = "reload_required"
 +            meta = ContextReadResult(context.archive_id)
 +        if not context.recall_done:
-+            assert engine.context_reader is not None
-+            assert context.original_user is not None
++            reader = engine.context_reader
++            if reader is None:
++                raise ContextReadError("Memory recall requires an injected context reader")
++            original_user = context.original_user
++            if not isinstance(original_user, HumanMessage):
++                raise ContextReadError("Current run is missing a valid original user message")
 +            with engine.observe("memory.recall", context) as sample:
-+                recalled = await engine.context_reader.recall(
-+                    query_text(context.original_user),
++                recalled = await reader.recall(
++                    query_text(original_user),
 +                    identity=identity.sdk_identity,
 +                    session_id=context.session_id,
 +                )
@@ -1229,7 +1237,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
  
      def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Any]) -> Any:
          query = get_latest_user_text(request.messages)
-@@ -173,7 +701,7 @@ class OpenVikingContextMiddleware(AgentMiddleware):
+@@ -173,7 +709,7 @@ class OpenVikingContextMiddleware(AgentMiddleware):
              self._pending_context_parts.pop(pending_key, None)
              raise
  
@@ -1238,7 +1246,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
          if not self.capture_on_after_agent:
              return None
          messages = list(state.get("messages") or [])
-@@ -221,7 +749,7 @@ class OpenVikingContextMiddleware(AgentMiddleware):
+@@ -221,7 +757,7 @@ class OpenVikingContextMiddleware(AgentMiddleware):
              apply_commit_policy(client, session_id, self.commit_policy)
          return None
  
@@ -1247,7 +1255,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
          if self.session_id_resolver:
              resolved = _normalize_session_id(self.session_id_resolver(state, runtime))
              if resolved:
-@@ -233,6 +761,7 @@ class OpenVikingContextMiddleware(AgentMiddleware):
+@@ -233,6 +769,7 @@ class OpenVikingContextMiddleware(AgentMiddleware):
              _nested_get(getattr(runtime, "context", None), "thread_id"),
              _nested_get(getattr(runtime, "config", None), "configurable", "thread_id"),
              _nested_get(getattr(runtime, "config", None), "configurable", "session_id"),
@@ -1255,7 +1263,7 @@ index d3038b70b8fea42ebdd9032e50c196f26cf7225a..1b2c2dd74dd7e6b9ea39ba3c41f605fc
          ]
          for candidate in candidates:
              resolved = _normalize_session_id(candidate)
-@@ -240,7 +769,7 @@ class OpenVikingContextMiddleware(AgentMiddleware):
+@@ -240,7 +777,7 @@ class OpenVikingContextMiddleware(AgentMiddleware):
                  return resolved
          raise ValueError(_SESSION_ID_ERROR)
  
@@ -1407,10 +1415,10 @@ index 0000000000000000000000000000000000000000..f25065738270b8790acff0e366eb9e6e
 +]
 diff --git a/openviking/integrations/langchain/ov_context/assembler.py b/openviking/integrations/langchain/ov_context/assembler.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..71a9a78a78deeaeb17f36a5cd8d8d255dfb8cf6d
+index 0000000000000000000000000000000000000000..7aa9e2a3efe5699c78949f4174a644e309b3749d
 --- /dev/null
 +++ b/openviking/integrations/langchain/ov_context/assembler.py
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,415 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Model request assembly and archive refresh planning."""
@@ -1656,12 +1664,9 @@ index 0000000000000000000000000000000000000000..71a9a78a78deeaeb17f36a5cd8d8d255
 +                user_index,
 +            )
 +            cutoff = min(cutoff, latest)
-+        while cutoff:
-+            try:
-+                validate_tool_pairs(messages[:cutoff])
-+                break
-+            except ValueError:
-+                cutoff -= 1
++        # The full sequence is valid, so a cutoff on a tool result splits its group.
++        while 0 < cutoff < len(messages) and isinstance(messages[cutoff], ToolMessage):
++            cutoff -= 1
 +        archived = sum(end <= cutoff for _, end in ranges)
 +        return ContextRefreshPlan(
 +            context.archive_id,
@@ -4458,7 +4463,7 @@ index 0000000000000000000000000000000000000000..58d24480a73c10ba6dc546c8b1865f5f
 +    return caps
 diff --git a/openviking/integrations/langchain/ov_context/recall_ranking.py b/openviking/integrations/langchain/ov_context/recall_ranking.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7bc236db1757e086ceac81ccebd65769f34df098
+index 0000000000000000000000000000000000000000..7c08d86cb3e261b33a51804dd6bbe95f0b36181d
 --- /dev/null
 +++ b/openviking/integrations/langchain/ov_context/recall_ranking.py
 @@ -0,0 +1,270 @@
@@ -4519,7 +4524,7 @@ index 0000000000000000000000000000000000000000..7bc236db1757e086ceac81ccebd65769
 +    "请帮",
 +}
 +_URL = re.compile(r"(?:https?|viking)://[^\s<>\"')]+", re.I)
-+_FILE = re.compile(r"(?<!\w)[\w./-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}(?!\w)")
++_FILE = re.compile(r"(?<![\w./-])[\w./-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}(?!\w)")
 +_FILE_LOOKUP = re.compile(
 +    r"查找|搜索|检索|寻找|读取|打开|找到|\b(?:read|open|find|search|locate)\b", re.I
 +)
@@ -4594,7 +4599,7 @@ index 0000000000000000000000000000000000000000..7bc236db1757e086ceac81ccebd65769
 +    (
 +        r"\b(repo|workspace|plugin|service|component|hook|api|tool|package|module)\b|"
 +        r"仓库|工作区|插件|服务|组件|接口|工具|模块|文件|`[^`]+`|"
-+        r"[\w./-]+\.(?:tsx?|jsx?|py|go|rs|java|md|json|ya?ml|toml|sh|sql)\b",
++        r"(?<![\w./-])[\w./-]+\.(?:tsx?|jsx?|py|go|rs|java|md|json|ya?ml|toml|sh|sql)\b",
 +        2,
 +    ),
 +    (r"经验|踩坑|最佳实践|不要再|按之前|avoid|best practice|lesson|pitfall", 1),
@@ -5453,10 +5458,10 @@ index 0000000000000000000000000000000000000000..8fe5582af4d39547164bb5f314923fc0
 +        self.ready = False
 diff --git a/openviking/integrations/langchain/ov_context/session_engine.py b/openviking/integrations/langchain/ov_context/session_engine.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c413ac9cdbd1afdf40778ccaf4bf1ac2bf7a7dff
+index 0000000000000000000000000000000000000000..c752098f139a774b62ada8d3055c3db7b36a8073
 --- /dev/null
 +++ b/openviking/integrations/langchain/ov_context/session_engine.py
-@@ -0,0 +1,1035 @@
+@@ -0,0 +1,1036 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Session operations shared by middleware hooks and tool-result readers."""
@@ -5908,7 +5913,7 @@ index 0000000000000000000000000000000000000000..c413ac9cdbd1afdf40778ccaf4bf1ac2
 +                if retryable_write(exc):
 +                    # Zero confirmed writes plus a pre-send failure proves that
 +                    # the saved cursor is still valid after retry exhaustion.
-+                    exc.ov_state_consistent = True  # type: ignore[attr-defined]
++                    exc.ov_checkpoint_reusable = True  # type: ignore[attr-defined]
 +                raise
 +            if not isinstance(result, WriteResult):
 +                raise TypeError("MessageWriterBase.write must return WriteResult")
@@ -6423,7 +6428,8 @@ index 0000000000000000000000000000000000000000..c413ac9cdbd1afdf40778ccaf4bf1ac2
 +        keep: int,
 +    ) -> dict[str, Any]:
 +        if policy:
-+            assert pending_tokens is not None
++            if pending_tokens is None:
++                raise ContextReadError("Commit policy requires a pending token count")
 +            try:
 +                committed = await policy.commit(
 +                    context.session_id,
@@ -7423,10 +7429,10 @@ index 0000000000000000000000000000000000000000..c052ead0d9742bcb49e3dbaefa4c7d1f
 +            model_messages[index] = message.model_copy(update={"content": output})
 diff --git a/openviking/integrations/langchain/ov_context/writer.py b/openviking/integrations/langchain/ov_context/writer.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a8a77fba0cf401002eb0cd3937e67d5457998a69
+index 0000000000000000000000000000000000000000..61b5325a2f572089d3e971db6bce02fe68cb4e1c
 --- /dev/null
 +++ b/openviking/integrations/langchain/ov_context/writer.py
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,375 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +"""Incremental OV message writing contracts and implementation."""
@@ -7664,7 +7670,8 @@ index 0000000000000000000000000000000000000000..a8a77fba0cf401002eb0cd3937e67d54
 +            if isinstance(message, ToolMessage):
 +                while index < group_end:
 +                    item = snapshot[index]
-+                    assert isinstance(item, ToolMessage)
++                    if not isinstance(item, ToolMessage):
++                        raise ValueError("Tool message group contains a non-tool message")
 +                    if (
 +                        isinstance(item, BaseMessageChunk)
 +                        or item.additional_kwargs.get("ov_context_injected")
@@ -7801,6 +7808,55 @@ index 0000000000000000000000000000000000000000..a8a77fba0cf401002eb0cd3937e67d54
 +            confirmed_index = spec_ends[offset + len(batch) - 1]
 +            confirmed_models = model_ends[offset + len(batch) - 1]
 +        return WriteResult(model_messages, end, len(model_messages), pending_tokens)
+diff --git a/openviking/integrations/langchain/retrievers.py b/openviking/integrations/langchain/retrievers.py
+index e38009cc6b542bfe6b18a0ac62a248c87ac75830..8e179354b79cc90fb95712e17d846558fc9aeef3 100644
+--- a/openviking/integrations/langchain/retrievers.py
++++ b/openviking/integrations/langchain/retrievers.py
+@@ -5,6 +5,7 @@
+ from __future__ import annotations
+ 
+ import asyncio
++import logging
+ from typing import Any, Literal
+ 
+ from pydantic import ConfigDict, Field, PrivateAttr
+@@ -26,6 +27,8 @@ from openviking.integrations.langchain.client import (
+     stringify,
+ )
+ 
++logger = logging.getLogger(__name__)
++
+ 
+ class OpenVikingRetriever(BaseRetriever):
+     """Retrieve LangChain ``Document`` objects from OpenViking contexts."""
+@@ -134,6 +137,9 @@ class OpenVikingRetriever(BaseRetriever):
+             try:
+                 content = call_openviking(client, "read", uri=uri)
+                 return stringify(content, max_chars=self.max_content_chars)
+-            except Exception:
+-                pass
++            except Exception as exc:
++                logger.warning(
++                    "OpenViking document content unavailable. Using search summary (%s)",
++                    type(exc).__name__,
++                )
+         return stringify(fallback, max_chars=self.max_content_chars)
+diff --git a/openviking/integrations/langchain/store.py b/openviking/integrations/langchain/store.py
+index ab80d012bb4c99826e0a91ccf290941b3f24666d..14cb37550e4cd4b6c0c19a6aeceae8ce1e76aa10 100644
+--- a/openviking/integrations/langchain/store.py
++++ b/openviking/integrations/langchain/store.py
+@@ -267,7 +267,10 @@ class OpenVikingStore(BaseStore):
+         for pattern in ("*.json", "**/*.json"):
+             try:
+                 result = call_openviking(self._client(), "glob", pattern=pattern, uri=base_uri)
+-            except Exception:
++            except Exception as exc:
++                logger.warning(
++                    "OpenVikingStore glob failed for pattern %s (%s)", pattern, type(exc).__name__
++                )
+                 continue
+             for uri in _extract_uris(result):
+                 if uri not in seen:
 diff --git a/openviking/message/message.py b/openviking/message/message.py
 index 97cb73e0995b5d5a36bdc85605d3734c90744580..6dfd6f3609dc75cf2d96a737ecd46c6383478c9e 100644
 --- a/openviking/message/message.py
@@ -8107,10 +8163,10 @@ index 0000000000000000000000000000000000000000..1084e3448971d63446a01afc7668e8f0
 +"""Deterministic search, content budgeting and rendering; no query planner."""
 diff --git a/openviking/retrieve/context_assembler/pipeline.py b/openviking/retrieve/context_assembler/pipeline.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..937bc40fbbd0e54218714336370644a11fde61c6
+index 0000000000000000000000000000000000000000..bf284e202ace532ccbe63769f4d0c6ed9145d4a0
 --- /dev/null
 +++ b/openviking/retrieve/context_assembler/pipeline.py
-@@ -0,0 +1,520 @@
+@@ -0,0 +1,565 @@
 +# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 +# SPDX-License-Identifier: AGPL-3.0
 +
@@ -8123,6 +8179,8 @@ index 0000000000000000000000000000000000000000..937bc40fbbd0e54218714336370644a1
 +import re
 +import time
 +from dataclasses import dataclass, field
++from pathlib import PurePath
++from traceback import extract_tb
 +from typing import Any
 +
 +from openviking.core.namespace import canonical_user_root, canonicalize_uri, classify_uri
@@ -8132,7 +8190,14 @@ index 0000000000000000000000000000000000000000..937bc40fbbd0e54218714336370644a1
 +from openviking.storage.expr import And, Eq, Or, PathScope, RawDSL
 +from openviking.utils.token_estimation import text_token_weight
 +from openviking_cli._exception_utils import auth_error
-+from openviking_cli.exceptions import InvalidArgumentError
++from openviking_cli.exceptions import (
++    DeadlineExceededError,
++    EmbeddingFailedError,
++    InvalidArgumentError,
++    NotFoundError,
++    ResourceExhaustedError,
++    UnavailableError,
++)
 +from openviking_cli.retrieve.context import (
 +    MEMORY_CATEGORIES,
 +    QUOTA_CATEGORIES,
@@ -8141,6 +8206,9 @@ index 0000000000000000000000000000000000000000..937bc40fbbd0e54218714336370644a1
 +    RecallPolicy,
 +)
 +from openviking_cli.retrieve.types import ContextType, MatchedContext
++from openviking_cli.utils import get_logger
++
++logger = get_logger(__name__)
 +
 +READ_CONCURRENCY = 8
 +SEARCH_CONCURRENCY = 8
@@ -8151,6 +8219,17 @@ index 0000000000000000000000000000000000000000..937bc40fbbd0e54218714336370644a1
 +    item: MatchedContext
 +    category: str
 +    experience: bool
++
++
++def _exception_diagnostics(exc: Exception) -> str:
++    """Describe the failure without copying backend messages or request data."""
++    source = extract_tb(exc.__traceback__, limit=-1)[0]
++    code = getattr(exc, "code", None) or getattr(exc, "errno", None) or "-"
++    cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else "-"
++    return (
++        f"error={type(exc).__name__}, code={code}, cause={cause}, "
++        f"source={PurePath(source.filename).name}:{source.lineno}"
++    )
 +
 +
 +def _base(uri: str) -> str:
@@ -8438,9 +8517,27 @@ index 0000000000000000000000000000000000000000..937bc40fbbd0e54218714336370644a1
 +                    filter=scope,
 +                    level=level,
 +                )
-+        except Exception as exc:
-+            if auth_error(exc) or isinstance(exc, (InvalidArgumentError, ValueError)):
++        except (NotImplementedError, PermissionError, RecursionError):
++            raise
++        except (
++            asyncio.TimeoutError,
++            OSError,
++            RuntimeError,
++            DeadlineExceededError,
++            EmbeddingFailedError,
++            NotFoundError,
++            ResourceExhaustedError,
++            UnavailableError,
++        ) as exc:
++            # Legacy embedders and vector backends can raise RuntimeError.
++            if auth_error(exc):
 +                raise
++            logger.warning(
++                "Context find failed (category=%s, experience=%s, %s); skipping search scope",
++                category,
++                experience,
++                _exception_diagnostics(exc),
++            )
 +            stats["retrieval_errors"].append(type(exc).__name__)
 +            return []
 +        found = []
@@ -8529,6 +8626,10 @@ index 0000000000000000000000000000000000000000..937bc40fbbd0e54218714336370644a1
 +        except Exception as exc:
 +            if auth_error(exc):
 +                raise
++            logger.warning(
++                "Context body read failed (%s); trying summary fallback",
++                _exception_diagnostics(exc),
++            )
 +            stats["read_errors"].append(type(exc).__name__)
 +            return ""
 +
@@ -13016,7 +13117,7 @@ index 47c8a225646ed96797c05954c859b9f39977c562..92f8c0769f0536ccee8d1a021e5d41bd
          """
          ...
 diff --git a/openviking_cli/client/http.py b/openviking_cli/client/http.py
-index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde528070dd8ee12 100644
+index 39c56cfa285684399ed3ef6882c15a9b728e88bb..7fd7844ff3e770736b65e3010f825003a0c65ad5 100644
 --- a/openviking_cli/client/http.py
 +++ b/openviking_cli/client/http.py
 @@ -9,7 +9,7 @@ import tempfile
@@ -13119,7 +13220,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          if self._api_key:
              headers["X-API-Key"] = self._api_key
          if self._account:
-@@ -233,27 +253,109 @@ class AsyncHTTPClient(BaseClient):
+@@ -233,27 +253,123 @@ class AsyncHTTPClient(BaseClient):
              headers["X-OpenViking-Actor-Peer"] = self._actor_peer_id
          if self._extra_headers:
              headers.update(self._extra_headers)
@@ -13223,23 +13324,37 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
 +        # Gateways can reject credentials without the OV JSON error envelope.
 +        if response.status_code in (401, 403):
 +            try:
-+                error = response.json().get("error", {})
-+            except (ValueError, AttributeError):
-+                error = {}
-+            if isinstance(error, dict) and error.get("code") in (
-+                "UNAUTHENTICATED",
-+                "PERMISSION_DENIED",
-+            ):
-+                # Preserve the service's message and resource details when available.
-+                self._raise_exception(error)
-+        if response.status_code == 401:
-+            raise UnauthenticatedError("OpenViking request failed: HTTP 401")
-+        if response.status_code == 403:
-+            raise PermissionDeniedError("OpenViking request failed: HTTP 403")
++                payload = response.json()
++            except ValueError:
++                reason = "response body is not valid JSON"
++            else:
++                if isinstance(payload, dict):
++                    error = payload.get("error")
++                    if isinstance(error, dict) and error.get("code") in (
++                        "UNAUTHENTICATED",
++                        "PERMISSION_DENIED",
++                    ):
++                        # Preserve the service's message and resource details when available.
++                        self._raise_exception(error)
++                    reason = "no recognized OpenViking authentication error"
++                else:
++                    reason = "JSON response is not an object"
++
++            diagnostics = [reason]
++            if content_type := response.headers.get("Content-Type"):
++                diagnostics.append(f"Content-Type={content_type!r}")
++            if request_id := response.headers.get("X-Request-ID"):
++                diagnostics.append(f"X-Request-ID={request_id!r}")
++            message = (
++                f"OpenViking request failed: HTTP {response.status_code} ({', '.join(diagnostics)})"
++            )
++            if response.status_code == 401:
++                raise UnauthenticatedError(message)
++            raise PermissionDeniedError(message)
          try:
              data = response.json()
          except Exception:
-@@ -313,13 +415,17 @@ class AsyncHTTPClient(BaseClient):
+@@ -313,13 +429,17 @@ class AsyncHTTPClient(BaseClient):
  
          return result
  
@@ -13261,7 +13376,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              return payload
          if payload.get("peer_id") is not None:
              raise InvalidArgumentError(
-@@ -329,8 +435,10 @@ class AsyncHTTPClient(BaseClient):
+@@ -329,8 +449,10 @@ class AsyncHTTPClient(BaseClient):
              payload["agent_id"] = self._legacy_agent_id
          return payload
  
@@ -13274,7 +13389,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              return messages
          scoped_messages = []
          for message in messages:
-@@ -365,6 +473,9 @@ class AsyncHTTPClient(BaseClient):
+@@ -365,6 +487,9 @@ class AsyncHTTPClient(BaseClient):
              resource = details.get("resource", "") if details else ""
              resource_type = details.get("type", "resource") if details else "resource"
              raise exc_class(resource, resource_type)
@@ -13284,7 +13399,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          elif exc_class == AlreadyExistsError:
              resource = details.get("resource", "") if details else ""
              resource_type = details.get("type", "resource") if details else "resource"
-@@ -401,17 +512,19 @@ class AsyncHTTPClient(BaseClient):
+@@ -401,17 +526,19 @@ class AsyncHTTPClient(BaseClient):
  
          return str(zip_path)
  
@@ -13306,7 +13421,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              )
          result = self._handle_response(response)
          return result.get("temp_file_id", "")
-@@ -436,6 +549,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -436,6 +563,8 @@ class AsyncHTTPClient(BaseClient):
          watch_interval: float = 0,
          args: Optional[Dict[str, Any]] = None,
          telemetry: TelemetryRequest = False,
@@ -13315,7 +13430,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> Dict[str, Any]:
          """Add resource to OpenViking."""
          telemetry = self._validate_telemetry(telemetry)
-@@ -468,22 +583,23 @@ class AsyncHTTPClient(BaseClient):
+@@ -468,22 +597,23 @@ class AsyncHTTPClient(BaseClient):
                  request_data["source_name"] = source_name
                  zip_path = self._zip_directory(path)
                  try:
@@ -13344,7 +13459,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          response_data = self._handle_response_data(response)
          return self._attach_telemetry(response_data.get("result"), response_data)
-@@ -493,6 +609,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -493,6 +623,8 @@ class AsyncHTTPClient(BaseClient):
          session_id: str,
          messages: list[dict],
          telemetry: TelemetryRequest = False,
@@ -13353,7 +13468,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> Dict[str, Any]:
          """Add multiple messages to a session in a single request.
  
-@@ -506,13 +624,17 @@ class AsyncHTTPClient(BaseClient):
+@@ -506,13 +638,17 @@ class AsyncHTTPClient(BaseClient):
              Result dict with session_id, message_count, and added count.
          """
          telemetry = self._validate_telemetry(telemetry)
@@ -13373,7 +13488,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          response_data = self._handle_response_data(response)
          return self._attach_telemetry(response_data.get("result"), response_data)
-@@ -523,6 +645,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -523,6 +659,8 @@ class AsyncHTTPClient(BaseClient):
          wait: bool = False,
          timeout: Optional[float] = None,
          telemetry: TelemetryRequest = False,
@@ -13382,7 +13497,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> Dict[str, Any]:
          """Add skill to OpenViking."""
          telemetry = self._validate_telemetry(telemetry)
-@@ -537,12 +661,16 @@ class AsyncHTTPClient(BaseClient):
+@@ -537,12 +675,16 @@ class AsyncHTTPClient(BaseClient):
                  if path_obj.is_dir():
                      zip_path = self._zip_directory(data)
                      try:
@@ -13401,7 +13516,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
                      request_data["temp_file_id"] = temp_file_id
                  else:
                      request_data["data"] = data
-@@ -551,20 +679,26 @@ class AsyncHTTPClient(BaseClient):
+@@ -551,20 +693,26 @@ class AsyncHTTPClient(BaseClient):
          else:
              request_data["data"] = data
  
@@ -13431,7 +13546,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          return self._handle_response(response)
  
-@@ -579,10 +713,13 @@ class AsyncHTTPClient(BaseClient):
+@@ -579,10 +727,13 @@ class AsyncHTTPClient(BaseClient):
          abs_limit: int = 256,
          show_all_hidden: bool = False,
          node_limit: int = 1000,
@@ -13446,7 +13561,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              "/api/v1/fs/ls",
              params={
                  "uri": uri,
-@@ -593,6 +730,7 @@ class AsyncHTTPClient(BaseClient):
+@@ -593,6 +744,7 @@ class AsyncHTTPClient(BaseClient):
                  "show_all_hidden": show_all_hidden,
                  "node_limit": node_limit,
              },
@@ -13454,7 +13569,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          return self._handle_response(response)
  
-@@ -603,10 +741,13 @@ class AsyncHTTPClient(BaseClient):
+@@ -603,10 +755,13 @@ class AsyncHTTPClient(BaseClient):
          abs_limit: int = 128,
          show_all_hidden: bool = False,
          node_limit: int = 1000,
@@ -13469,7 +13584,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              "/api/v1/fs/tree",
              params={
                  "uri": uri,
-@@ -615,53 +756,61 @@ class AsyncHTTPClient(BaseClient):
+@@ -615,53 +770,61 @@ class AsyncHTTPClient(BaseClient):
                  "show_all_hidden": show_all_hidden,
                  "node_limit": node_limit,
              },
@@ -13544,7 +13659,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          """Read file content.
  
          Args:
-@@ -670,27 +819,33 @@ class AsyncHTTPClient(BaseClient):
+@@ -670,27 +833,33 @@ class AsyncHTTPClient(BaseClient):
              limit: Number of lines to read. -1 means read to end. Default -1.
          """
          uri = VikingURI.normalize(uri)
@@ -13583,7 +13698,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          return self._handle_response(response)
  
-@@ -702,11 +857,14 @@ class AsyncHTTPClient(BaseClient):
+@@ -702,11 +871,14 @@ class AsyncHTTPClient(BaseClient):
          wait: bool = False,
          timeout: Optional[float] = None,
          telemetry: TelemetryRequest = False,
@@ -13599,7 +13714,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              "/api/v1/content/write",
              json={
                  "uri": uri,
-@@ -716,6 +874,7 @@ class AsyncHTTPClient(BaseClient):
+@@ -716,6 +888,7 @@ class AsyncHTTPClient(BaseClient):
                  "timeout": timeout,
                  "telemetry": telemetry,
              },
@@ -13607,7 +13722,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          response_data = self._handle_response_data(response)
          return self._attach_telemetry(response_data.get("result") or {}, response_data)
-@@ -732,6 +891,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -732,6 +905,8 @@ class AsyncHTTPClient(BaseClient):
          filter: Optional[Dict[str, Any]] = None,
          context_type: Optional[SearchContextTypeInput] = None,
          telemetry: TelemetryRequest = False,
@@ -13616,7 +13731,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> FindResult:
          """Semantic search without session context."""
          telemetry = self._validate_telemetry(telemetry)
-@@ -746,9 +907,12 @@ class AsyncHTTPClient(BaseClient):
+@@ -746,9 +921,12 @@ class AsyncHTTPClient(BaseClient):
                  "filter": filter,
                  "context_type": context_type,
                  "telemetry": telemetry,
@@ -13631,7 +13746,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          response_data = self._handle_response_data(response)
          return FindResult.from_dict(response_data.get("result") or {})
  
-@@ -764,8 +928,15 @@ class AsyncHTTPClient(BaseClient):
+@@ -764,8 +942,15 @@ class AsyncHTTPClient(BaseClient):
          filter: Optional[Dict[str, Any]] = None,
          context_type: Optional[SearchContextTypeInput] = None,
          telemetry: TelemetryRequest = False,
@@ -13648,7 +13763,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          telemetry = self._validate_telemetry(telemetry)
          normalized_target = self._normalize_target_uri(target_uri)
          actual_limit = node_limit if node_limit is not None else limit
-@@ -780,10 +951,16 @@ class AsyncHTTPClient(BaseClient):
+@@ -780,10 +965,16 @@ class AsyncHTTPClient(BaseClient):
                  "filter": filter,
                  "context_type": context_type,
                  "telemetry": telemetry,
@@ -13667,7 +13782,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          return FindResult.from_dict(response_data.get("result") or {})
  
      async def grep(
-@@ -793,6 +970,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -793,6 +984,8 @@ class AsyncHTTPClient(BaseClient):
          case_insensitive: bool = False,
          node_limit: Optional[int] = None,
          exclude_uri: Optional[str] = None,
@@ -13676,7 +13791,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> Dict[str, Any]:
          """Content search with pattern."""
          uri = VikingURI.normalize(uri)
-@@ -805,53 +984,67 @@ class AsyncHTTPClient(BaseClient):
+@@ -805,53 +998,67 @@ class AsyncHTTPClient(BaseClient):
              request_json["node_limit"] = node_limit
          if exclude_uri is not None:
              request_json["exclude_uri"] = VikingURI.normalize(exclude_uri)
@@ -13757,7 +13872,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          self._handle_response(response)
  
-@@ -862,6 +1055,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -862,6 +1069,8 @@ class AsyncHTTPClient(BaseClient):
          session_id: Optional[str] = None,
          telemetry: TelemetryRequest = False,
          memory_policy: Optional[Dict[str, Any]] = None,
@@ -13766,7 +13881,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> Dict[str, Any]:
          """Create a new session.
  
-@@ -877,49 +1072,119 @@ class AsyncHTTPClient(BaseClient):
+@@ -877,49 +1086,119 @@ class AsyncHTTPClient(BaseClient):
              json_body["memory_policy"] = memory_policy
          if telemetry is not False:
              json_body["telemetry"] = telemetry
@@ -13827,10 +13942,9 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
 +            "GET",
              f"/api/v1/sessions/{session_id}/archives/{archive_id}",
 +            **self._request_options(identity),
-         )
-         return self._handle_response(response)
- 
--    async def delete_session(self, session_id: str) -> None:
++        )
++        return self._handle_response(response)
++
 +    async def read_tool_result(
 +        self,
 +        session_id: str,
@@ -13868,9 +13982,10 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
 +            f"/api/v1/sessions/{quote(session_id, safe='')}/tool-results/{quote(tool_result_id, safe='')}/search",
 +            params={"q": query, "limit": limit},
 +            **self._request_options(identity),
-+        )
-+        return self._handle_response(response)
-+
+         )
+         return self._handle_response(response)
+ 
+-    async def delete_session(self, session_id: str) -> None:
 +    async def list_tool_results(
 +        self, session_id: str, *, limit: int = 50, identity: OVIdentity | None = None
 +    ) -> Dict[str, Any]:
@@ -13900,7 +14015,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          """Query background task status.
  
          Args:
-@@ -928,17 +1193,59 @@ class AsyncHTTPClient(BaseClient):
+@@ -928,17 +1207,59 @@ class AsyncHTTPClient(BaseClient):
          Returns:
              Task info dict, or None if not found
          """
@@ -13961,7 +14076,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> Dict[str, Any]:
          """Commit a session (archive and extract memories)."""
          telemetry = self._validate_telemetry(telemetry)
-@@ -946,9 +1253,11 @@ class AsyncHTTPClient(BaseClient):
+@@ -946,9 +1267,11 @@ class AsyncHTTPClient(BaseClient):
              "keep_recent_count": keep_recent_count,
              "telemetry": telemetry,
          }
@@ -13974,7 +14089,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          response_data = self._handle_response_data(response)
          return self._attach_telemetry(response_data.get("result"), response_data)
-@@ -962,6 +1271,10 @@ class AsyncHTTPClient(BaseClient):
+@@ -962,6 +1285,10 @@ class AsyncHTTPClient(BaseClient):
          created_at: str | None = None,
          peer_id: str | None = None,
          telemetry: TelemetryRequest = False,
@@ -13985,7 +14100,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> Dict[str, Any]:
          """Add a message to a session.
  
-@@ -988,13 +1301,19 @@ class AsyncHTTPClient(BaseClient):
+@@ -988,13 +1315,19 @@ class AsyncHTTPClient(BaseClient):
              payload["created_at"] = created_at
          if peer_id is not None:
              payload["peer_id"] = peer_id
@@ -14007,7 +14122,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          response_data = self._handle_response_data(response)
          return self._attach_telemetry(response_data.get("result"), response_data)
-@@ -1006,6 +1325,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -1006,6 +1339,8 @@ class AsyncHTTPClient(BaseClient):
          uri: str,
          to: str,
          include_vectors: bool = False,
@@ -14016,7 +14131,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> str:
          """Export context as .ovpack file and save to local path.
  
-@@ -1032,9 +1353,11 @@ class AsyncHTTPClient(BaseClient):
+@@ -1032,9 +1367,11 @@ class AsyncHTTPClient(BaseClient):
          to_path.parent.mkdir(parents=True, exist_ok=True)
  
          # Request export and stream response
@@ -14029,7 +14144,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
  
          # Check for errors
-@@ -1047,7 +1370,9 @@ class AsyncHTTPClient(BaseClient):
+@@ -1047,7 +1384,9 @@ class AsyncHTTPClient(BaseClient):
  
          return str(to_path)
  
@@ -14040,7 +14155,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          """Back up public scopes as a restore-only .ovpack file."""
          to_path = Path(to)
          if to_path.is_dir():
-@@ -1057,9 +1382,11 @@ class AsyncHTTPClient(BaseClient):
+@@ -1057,9 +1396,11 @@ class AsyncHTTPClient(BaseClient):
  
          to_path.parent.mkdir(parents=True, exist_ok=True)
  
@@ -14053,7 +14168,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          if not response.is_success:
              self._handle_response(response)
-@@ -1075,6 +1402,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -1075,6 +1416,8 @@ class AsyncHTTPClient(BaseClient):
          parent: str,
          on_conflict: Optional[str] = None,
          vector_mode: Optional[str] = None,
@@ -14062,7 +14177,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> str:
          """Import .ovpack file."""
          parent = VikingURI.normalize(parent)
-@@ -1092,12 +1421,11 @@ class AsyncHTTPClient(BaseClient):
+@@ -1092,12 +1435,11 @@ class AsyncHTTPClient(BaseClient):
          if not file_path_obj.is_file():
              raise ValueError(f"Path {file_path} is not a file")
  
@@ -14078,7 +14193,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          result = self._handle_response(response)
          return result.get("uri", "")
-@@ -1107,6 +1435,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -1107,6 +1449,8 @@ class AsyncHTTPClient(BaseClient):
          file_path: str,
          on_conflict: Optional[str] = None,
          vector_mode: Optional[str] = None,
@@ -14087,7 +14202,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
      ) -> str:
          """Restore backup .ovpack file."""
          request_data = {}
-@@ -1121,30 +1451,33 @@ class AsyncHTTPClient(BaseClient):
+@@ -1121,30 +1465,33 @@ class AsyncHTTPClient(BaseClient):
          if not file_path_obj.is_file():
              raise ValueError(f"Path {file_path} is not a file")
  
@@ -14128,7 +14243,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              data = response.json()
              return data.get("status") == "ok"
          except Exception:
-@@ -1155,15 +1488,19 @@ class AsyncHTTPClient(BaseClient):
+@@ -1155,15 +1502,19 @@ class AsyncHTTPClient(BaseClient):
          uri: str,
          mode: str = "vectors_only",
          wait: bool = True,
@@ -14149,7 +14264,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          )
          return self._handle_response(response)
  
-@@ -1171,29 +1508,30 @@ class AsyncHTTPClient(BaseClient):
+@@ -1171,29 +1522,30 @@ class AsyncHTTPClient(BaseClient):
  
      async def _get_queue_status(self) -> Dict[str, Any]:
          """Get queue system status (internal for _HTTPObserver)."""
@@ -14185,7 +14300,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              "/api/v1/admin/accounts",
              json={"account_id": account_id, "admin_user_id": admin_user_id},
          )
-@@ -1201,19 +1539,20 @@ class AsyncHTTPClient(BaseClient):
+@@ -1201,19 +1553,20 @@ class AsyncHTTPClient(BaseClient):
  
      async def admin_list_accounts(self) -> List[Any]:
          """List all accounts."""
@@ -14209,7 +14324,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              f"/api/v1/admin/accounts/{account_id}/users",
              json={"user_id": user_id, "role": role},
          )
-@@ -1221,17 +1560,20 @@ class AsyncHTTPClient(BaseClient):
+@@ -1221,17 +1574,20 @@ class AsyncHTTPClient(BaseClient):
  
      async def admin_list_users(self, account_id: str) -> List[Any]:
          """List all users in an account."""
@@ -14233,7 +14348,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              f"/api/v1/admin/accounts/{account_id}/users/{user_id}/role",
              json={"role": role},
          )
-@@ -1239,7 +1581,8 @@ class AsyncHTTPClient(BaseClient):
+@@ -1239,7 +1595,8 @@ class AsyncHTTPClient(BaseClient):
  
      async def admin_regenerate_key(self, account_id: str, user_id: str) -> Dict[str, Any]:
          """Regenerate a user's API key. Old key is immediately invalidated."""
@@ -14243,7 +14358,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
              f"/api/v1/admin/accounts/{account_id}/users/{user_id}/key",
          )
          return self._handle_response(response)
-@@ -1247,7 +1590,7 @@ class AsyncHTTPClient(BaseClient):
+@@ -1247,7 +1604,7 @@ class AsyncHTTPClient(BaseClient):
      async def admin_migrate(self, cleanup: bool = False) -> Dict[str, Any]:
          """Start legacy data migration or legacy namespace cleanup."""
          action = "cleanup" if cleanup else "migrate"
@@ -14252,7 +14367,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          return self._handle_response(response)
  
      # ============= New methods for BaseClient interface =============
-@@ -1277,7 +1620,7 @@ class AsyncHTTPClient(BaseClient):
+@@ -1277,7 +1634,7 @@ class AsyncHTTPClient(BaseClient):
              run_async(self.get_session(session_id))
          return Session(self, session_id, self._user)
  
@@ -14261,7 +14376,7 @@ index 39c56cfa285684399ed3ef6882c15a9b728e88bb..6276e4d82d9a3630cb9bf886dde52807
          """Check whether a session exists in storage.
  
          Args:
-@@ -1287,7 +1630,7 @@ class AsyncHTTPClient(BaseClient):
+@@ -1287,7 +1644,7 @@ class AsyncHTTPClient(BaseClient):
              True if the session exists, False otherwise
          """
          try:
