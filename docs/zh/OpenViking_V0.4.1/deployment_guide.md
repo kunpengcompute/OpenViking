@@ -56,11 +56,27 @@ git clone --branch master \
 cd openviking-delivery
 ```
 
-校验补丁及其在开源基线上的适用性，再以该基线创建源码目录并应用补丁：
+校验补丁及其在开源基线上的适用性。`--source-tree` 指定刚克隆的开源基线仓库。
 
 ```bash
 python3 patches/OpenViking_V0.4.1/patch_manager.py verify \
   --source-tree ../openviking-upstream
+```
+
+以下为校验成功时的输出。
+
+```text
+[full-default] git apply --index --check feature/0001-openviking-context-integration.patch
+[full-default] git apply --index feature/0001-openviking-context-integration.patch
+[full-default] source tree: ab0021592c8c31a94baaef76dc1f201a0255eeff
+Verified release integrity and all source profiles
+```
+
+最后一行表示交付文件校验通过，且清单中的所有补丁配置均已在开源基线上试应用成功。
+
+校验通过后，以该基线创建源码目录并应用补丁。
+
+```bash
 python3 patches/OpenViking_V0.4.1/prepare_source.py \
   --source-tree ../openviking-upstream \
   --feature-set full-default --output-dir ../openviking-source
