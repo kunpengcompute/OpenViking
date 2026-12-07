@@ -193,7 +193,9 @@ curl --fail --silent --show-error http://127.0.0.1:1933/ready
 docker logs --tail 100 openviking-context
 ```
 
-确认结果：两个接口均返回 HTTP 200。`/health` 返回 JSON 中的 `status` 为 `ok`、`healthy` 为 `true`；`/ready` 返回 JSON 中的 `status` 为 `ready`，表示基础组件已就绪。`/ready` 返回 HTTP 503 时，根据响应中的 `reason` 或 `checks` 及容器日志排查。
+容器启动后建议预留 **120 秒**完成初始化，每隔约 **5 秒**检查一次。两个接口均返回 HTTP 200，且 `/health` 的 `status` 为 `ok`、`healthy` 为 `true`，`/ready` 的 `status` 为 `ready` 时，即可确认启动成功。
+
+等待 120 秒后仍未就绪时，查看容器日志。`/ready` 返回 HTTP 503 时，可用 `curl -sS http://127.0.0.1:1933/ready` 查看响应中的 `reason` 或 `checks`。
 
 | 启动参数 | 含义及填写方式 |
 |---|---|
