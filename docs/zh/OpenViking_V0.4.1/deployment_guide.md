@@ -5,11 +5,19 @@
 ## 1. 环境与配套
 
 - 运行平台：鲲鹏 920B 7282C（ARM64），openEuler 24.03 LTS SP3。
-- OV 服务起配：1 个物理核、2 GiB 内存、20 GiB 本地 SSD 持久化空间；按消息、工具原文和记忆增长量扩容。
+- OV 服务起配：1 个物理核、2 GiB 内存、20 GiB 本地 SSD 持久化空间。
 - 镜像构建建议：4 个物理核、8 GiB 内存、30 GiB 可用空间。构建过程使用 C/C++、Rust 和 Python 工具链。
 - 网络：部署环境可访问源码、镜像及软件包源；运行环境可访问配套的生成模型与 Embedding 服务。
 - 软件：宿主机 Docker Engine、Git、Python 3.10+；容器内 Python 3.11、Rust 1.91.1。交付源码的 `pyproject.toml` 在 `[project.optional-dependencies]` 下定义了名为 `deepagents` 的可选依赖组，包含 DeepAgents、LangChain、LangGraph 和 SQLite checkpoint 支持。
 - 认证：OV 使用 `trusted`，应用校验 account、user 和 actor peer 后，通过每次请求携带身份标识。
+
+**OV 容器扩容建议**
+
+| 资源 | 建议扩容条件 | 首次扩容规格 |
+|---|---|---|
+| CPU | 最近 15 分钟的平均用量达到容器 CPU 配额的 80% | 由 1 个物理核增至 2 个物理核 |
+| 内存 | 最近 15 分钟的平均用量达到容器内存上限的 80%（起配约 1.6 GiB），或容器因内存不足被终止 | 由 2 GiB 增至 4 GiB |
+| 持久化存储 | `/data` 所在存储的用量达到分配容量的 70%（起配约 14 GiB） | 由 20 GiB 增至 40 GiB 本地 SSD 空间 |
 
 安装宿主机依赖并启用 Docker：
 
