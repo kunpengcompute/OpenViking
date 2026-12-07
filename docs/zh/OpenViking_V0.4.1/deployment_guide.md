@@ -178,3 +178,12 @@ docker logs --tail 100 openviking-context
 `--cpus=2` 为逻辑 CPU 时间配额。按物理核分配时，通过 `lscpu -e=CPU,CORE,SOCKET` 选择同一物理核对应的逻辑 CPU，并增加 `--cpuset-cpus=所选CPU列表`。跨主机访问时，将发布地址设置为应用可达局域网地址，并通过网络访问控制和 HTTPS 入口提供服务。
 
 `/health` 验证进程存活，`/ready` 验证基础组件就绪；模型访问、写入、提交和召回由 Quick Start 验证。
+
+## 6. 术语表
+
+| 术语 | 说明 |
+|---|---|
+| AGFS | Aggregated File System，OpenViking 读写会话、记忆和工具原文所用的文件系统接口。本文通过 `storage.agfs.backend` 选择本地存储。 |
+| RAGFS | AGFS 的 Rust 实现，作为原生扩展随 OV 镜像安装。 |
+| VectorDB | OpenViking 的向量数据库，保存向量并建立索引，支持按相似度检索记忆。本文通过 `storage.vectordb.backend` 启用容器内的本地引擎。 |
+| Embedding | 内容的向量表示。Embedding 服务将文本等内容编码成向量，配置的向量维度须与模型输出一致。 |
