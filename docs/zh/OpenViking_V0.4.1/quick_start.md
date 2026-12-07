@@ -30,7 +30,22 @@ OV_COMMIT_KEEP_RECENT_COUNT=8
 OV_RECALL_MAX_TOKENS=1600
 ```
 
-模型窗口和输出预留按实际模型能力填写。示例将完成轮数阈值设为 1，便于观察提交；应用使用自己的配置值。应用在创建 Session 时确定配置，同 Session 后续 Run 复用该配置。
+| 变量 | 含义及填写方式 |
+|---|---|
+| `OV_URL` | 应用访问 OV Server 的基础地址，使用部署时发布的宿主机地址和端口。同机运行本文示例时使用 `http://127.0.0.1:1933`。 |
+| `OV_ACCOUNT` | OV 中的 account 标识。示例可用 `quickstart`，业务应用填写认证后对应的 account。 |
+| `OV_USER` | account 下的 user 标识。示例可用 `demo-user`，复用已有 account 时填该 account 下的 user。 |
+| `OV_PEER` | 调用 OV 的 Agent 标识，对应 `actor_peer_id`。示例可用 `assistant`，业务应用为各 Agent 使用稳定标识。 |
+| `OV_CONTEXT_WINDOW` | 对话模型的总上下文窗口，单位为 Token。按模型或网关实际支持的窗口填写，示例为 `256000`。 |
+| `OV_OUTPUT_RESERVE` | 为模型输出预留的 Token 数，也是此示例的 `max_tokens`。按所需回答长度设置，并遵守模型的最大输出限制。 |
+| `OV_COMMIT_WAIT_TIMEOUT` | 等待归档的超时，单位为秒，填大于 `0` 的数值。示例 `300` 为 5 分钟，用于中间件等待及示例中的归档轮询。 |
+| `OV_COMMIT_TOKEN_BUDGET` | 计算待归档消息提交阈值的基准，单位为 Token。按会话允许积累的消息量设置，示例为 `256000`。 |
+| `OV_COMMIT_TOKEN_THRESHOLD_RATIO` | 提交阈值占上述基准的比例，填写大于 `0` 且不超过 `0.7` 的小数。示例中 `256000 × 0.7` 等于 `179200` Token。 |
+| `OV_COMMIT_COMPLETED_RUN_THRESHOLD` | 触发策略提交所需的已完成 Run 数，填正整数。示例设为 `1`，每次 Run 结束且有待归档消息时即可观察提交。 |
+| `OV_COMMIT_KEEP_RECENT_COUNT` | Run 内压缩后保留的近期消息条数，填 `0` 至 `10000` 的整数。示例为 `8` 条，实际保留范围还会覆盖完整的工具调用及结果。 |
+| `OV_RECALL_MAX_TOKENS` | 一次召回中可注入模型的记忆 Token 上限，填 `1` 至 `128000` 的整数。示例为 `1600`，此用量计入模型输入。 |
+
+`OV_SERVICE_KEY` 从部署配置复制，与 OV Server 的服务密钥一致。应用在创建 Session 时确定配置，同一 Session 的后续 Run 复用该配置。
 
 ## 2. 接入代码
 
@@ -239,6 +254,8 @@ async def main():
 if __name__ == "__main__":
     asyncio.run(main())
 ```
+
+示例代码中的时间参数均以秒为单位。`ChatOpenAI(timeout=180)` 用于模型请求，`httpx.AsyncClient(timeout=60)` 为 OV SDK 的共享连接池配置 HTTP 超时。每次查询发现归档尚未完成时，`asyncio.sleep(1)` 等待 1 秒后再查询。
 
 运行代码：
 

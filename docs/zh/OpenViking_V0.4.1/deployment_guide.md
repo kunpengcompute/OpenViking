@@ -83,6 +83,8 @@ python3 patches/OpenViking_V0.4.1/prepare_source.py \
 cd ../openviking-source
 ```
 
+`--feature-set full-default` 选择清单中的完整补丁组合，也是默认值。`--output-dir` 指定重建源码的目录，相对路径以当前目录为起点，目标目录须尚不存在。
+
 后续构建命令均在 `openviking-source` 目录执行。
 
 ## 3. 构建 OV 镜像
@@ -96,6 +98,8 @@ DOCKER_BUILDKIT=1 docker build -f Dockerfile.ov -t openviking-context:0.4.1 .
 `Dockerfile.ov` 中的 `.[deepagents]` 表示安装当前目录的 OpenViking 源码，以及 `pyproject.toml` 中 `deepagents` 可选依赖组声明的第三方包。`langchain-openai` 和 `python-dotenv` 分别用于 Quick Start 的模型调用和环境文件加载。镜像因此包含 OV 服务、HTTP SDK 及完整的 DeepAgents 接入运行依赖；构建阶段同时检查 RAGFS 与 VectorDB 原生扩展。
 
 ## 4. 配置模型、认证和持久化
+
+`OV_HOME` 是宿主机上的运行目录，建议使用绝对路径。`config` 保存配置和凭据，`data` 保存需要跨容器重建保留的 OV 数据。后续启动服务和运行 Quick Start 时使用同一个 `OV_HOME`。
 
 ```bash
 export OV_HOME="$HOME/openviking-runtime"
@@ -114,6 +118,14 @@ OV_EMBEDDING_API_BASE=填写Embedding接口地址
 OV_EMBEDDING_MODEL=填写Embedding模型名称
 OV_EMBEDDING_API_KEY=填写Embedding凭据
 ```
+
+| 变量 | 含义及填写方式 |
+|---|---|
+| `OV_SERVICE_KEY` | 应用调用 OV Server 的服务密钥。生成一段随机值并写入，Quick Start 的 SDK 使用相同值。 |
+| `OV_LLM_API_BASE` | OV 用于生成摘要和提取记忆的模型 API 基础地址，填网关提供的 OpenAI 兼容 Base URL，如 `https://llm.example.com/v1`。 |
+| `OV_LLM_MODEL`、`OV_LLM_API_KEY` | 填该网关识别的模型名或接入点 ID，以及调用该模型的 API Key。 |
+| `OV_EMBEDDING_API_BASE` | Embedding API 基础地址。本文用火山方舟示例，如 `https://ark.cn-beijing.volces.com/api/v3`。 |
+| `OV_EMBEDDING_MODEL`、`OV_EMBEDDING_API_KEY` | 填上述地址对应的 Embedding 模型名或接入点 ID，以及调用该模型的 API Key。 |
 
 创建 `$OV_HOME/config/ov.conf`：
 
@@ -149,7 +161,15 @@ OV_EMBEDDING_API_KEY=填写Embedding凭据
 }
 ```
 
-Embedding 示例对应火山方舟多模态接口；模型、维度和输入类型按服务能力配套填写。生成模型使用 OpenAI 兼容接口。应用对话模型可以与 OV 的摘要模型分别配置。
+| 配置项 | 含义及填写方式 |
+|---|---|
+| `server.host`、`server.port` | 容器内监听地址和端口。容器部署使用 `0.0.0.0`，端口示例为 `1933`，与 `docker run -p` 右侧的容器端口对应。 |
+| `server.auth_mode`、`server.root_api_key` | 本文使用 `trusted`，由应用确认并随请求传递身份，OV 用 `root_api_key` 校验服务密钥。保留 `root_api_key` 对 `OV_SERVICE_KEY` 的引用。 |
+| `storage.workspace` | 容器内数据根目录，填 `/data`，与 `docker run -v` 的数据挂载目标一致。 |
+| `storage.agfs.backend`、`storage.vectordb.backend` | 文件存储和向量索引的后端。单容器部署都填 `local`。 |
+| `vlm.provider` | OV 摘要与记忆提取使用的模型接口类型。按本文的 OpenAI 兼容接口填写 `openai`，地址、模型和凭据从 `OV_LLM_*` 读取。应用对话模型可以单独配置。 |
+| `embedding.dense.provider` | 稠密向量模型的接口类型。本文的火山方舟接口填 `volcengine`，地址、模型和凭据从 `OV_EMBEDDING_*` 读取。 |
+| `embedding.dense.dimension`、`embedding.dense.input` | `dimension` 是单条向量的元素个数，按模型实际输出填写，示例为 `1024`。`input` 按接入点能力填 `multimodal` 或 `text`，分别对应多模态和纯文本接口。 |
 
 ```bash
 chmod 600 "$OV_HOME/config/runtime.env" "$OV_HOME/config/ov.conf"
@@ -175,7 +195,12 @@ docker logs --tail 100 openviking-context
 
 确认结果：两个接口均返回 HTTP 200。`/health` 返回 JSON 中的 `status` 为 `ok`、`healthy` 为 `true`；`/ready` 返回 JSON 中的 `status` 为 `ready`，表示基础组件已就绪。`/ready` 返回 HTTP 503 时，根据响应中的 `reason` 或 `checks` 及容器日志排查。
 
-`--cpus=2` 为逻辑 CPU 时间配额。按物理核分配时，通过 `lscpu -e=CPU,CORE,SOCKET` 选择同一物理核对应的逻辑 CPU，并增加 `--cpuset-cpus=所选CPU列表`。跨主机访问时，将发布地址设置为应用可达局域网地址，并通过网络访问控制和 HTTPS 入口提供服务。
+| 启动参数 | 含义及填写方式 |
+|---|---|
+| `--memory=2g`、`--cpus=2` | 分别限制为 2 GiB 内存和 2 个逻辑 CPU 的时间配额。按物理核分配时，用 `lscpu -e=CPU,CORE,SOCKET` 选出同一物理核的逻辑 CPU，并通过 `--cpuset-cpus` 指定列表。 |
+| `--user` | 使用宿主机当前用户的 UID 和 GID 运行，确保该用户可读取配置、写入数据目录。 |
+| `-p 127.0.0.1:1933:1933` | 依次为宿主机发布地址、宿主机端口和容器端口。跨主机访问时将发布地址改为应用可达的局域网地址，并通过网络访问控制和 HTTPS 入口提供服务。应用的 `OV_URL` 使用宿主机发布地址和端口。 |
+| `--env-file`、`-v` | 从宿主机的 `runtime.env` 注入变量，将 `config` 只读挂载至 `/config`，将可写数据目录挂载至 `/data`。 |
 
 `/health` 验证进程存活，`/ready` 验证基础组件就绪；模型访问、写入、提交和召回由 Quick Start 验证。
 
