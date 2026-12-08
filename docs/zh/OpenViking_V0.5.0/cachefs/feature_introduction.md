@@ -72,6 +72,26 @@ openviking-server --config ~/.openviking/ov.conf
 openviking-server
 ```
 
+先确认 `redis-cli ping` 返回 `PONG`，再在另一个终端执行 `curl -fsS http://127.0.0.1:1933/ready` 确认 OpenViking 就绪。Redis 使用密码或非默认地址时，检查命令也应使用相同连接配置。
+
+验证缓存命中时，在服务使用的配置中启用 `server.observability.metrics.enabled=true`，在同一运行环境安装 `prometheus_client` 后重启服务。选择一个已有、当前身份可读、不超过 `max_file_size_bytes` 且未被绕过的普通文件，用相同身份连续读取两次：
+
+```bash
+export OV_API_KEY='<当前用户的服务凭据>'
+export CACHE_TEST_URI='<已有普通文件的viking URI>'
+curl -fsS -H "X-API-Key: $OV_API_KEY" http://127.0.0.1:1933/metrics \
+  | grep '^openviking_ragfs_cache_requests_total'
+for i in 1 2; do
+  curl -fsS -G http://127.0.0.1:1933/api/v1/content/read \
+    -H "X-API-Key: $OV_API_KEY" --data-urlencode "uri=$CACHE_TEST_URI" \
+    --data-urlencode 'raw=true' > /dev/null
+done
+curl -fsS -H "X-API-Key: $OV_API_KEY" http://127.0.0.1:1933/metrics \
+  | grep '^openviking_ragfs_cache_requests_total'
+```
+
+非默认账户或用户需带上与文件写入相同的身份请求头。对比前后 `result="hit"` 的计数增量；启动成功或读取返回 HTTP 200 不等于缓存命中。若无命中，先检查缓存开关、文件大小和绕过规则，指标解释见[最佳实践](best_practices.md#看结果和缓存指标)。
+
 可用 Provider：
 
 | Provider | 适用场景 | 备注 |
@@ -126,7 +146,7 @@ OpenViking 已内置 DynamicProvider 加载器和版本化 C ABI。默认 wheel 
 openviking_cache_provider_v1
 ```
 
-C 接口契约定义在 `crates/ragfs/include/openviking_cache_provider_v1.h`。Provider 返回的数据必须使用 Host allocator 分配，遵守文档中的内存所有权和关闭语义，禁止异常穿过 C ABI，并保证 handle 可以安全并发调用。
+C 接口契约定义在 [`crates/ragfs/include/openviking_cache_provider_v1.h`](https://gitcode.com/boostkit/OpenViking/blob/0c7153840f625305486092a05d522b76a610bf23/crates/ragfs/include/openviking_cache_provider_v1.h)。Provider 返回的数据必须使用 Host allocator 分配，遵守文档中的内存所有权和关闭语义，禁止异常穿过 C ABI，并保证 handle 可以安全并发调用。
 
 Provider 发布物应注明 ABI 版本、目标 OS/CPU、最低运行时版本、外部 SDK 版本、动态依赖和 SHA256。依赖外部原生库时，由 Provider 发布方通过 RPATH、`LD_LIBRARY_PATH` 或部署说明保证动态链接器能够找到依赖。
 
@@ -150,7 +170,7 @@ Cache PathLock 和 cache-backed 多写 metadata 提供 Redis namespace。
 |------|------|--------|------|
 | `backend` | str | `"local"` | `local` 沿用原逻辑；`cache` 启用 CachedFileSystem |
 | `max_file_size_bytes` | int | `1048576` | 允许进入缓存的最大完整文件大小 |
-| `traversal_mode` | str | `"backend"` | 递归 API 使用 backend 遍历或 `cached_traversal` |
+| `traversal_mode` | str | `"backend"` | `backend`：递归 API 使用后端原有遍历，适合作为基线；`cached_traversal`：在遍历中复用文件和目录缓存，适合符合单写者及失效前提的重复查询。查询结果未命中时仍可能复用缓存，实际收益需测量 |
 | `bypass_prefixes` | list[str] | `[]` | 强制绕过缓存的路径前缀 |
 
 `storage.agfs.pathlock` 控制 PathLock 存储：
@@ -164,7 +184,8 @@ Redis 配置：
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `mode` | `"standalone"` | Redis 部署模式 |
+| `mode` | `"standalone"` | 可选 `standalone`（连接单机 Redis）、`cluster`（连接 Redis Cluster）、`sentinel`（经 Sentinel 发现主节点）；按实际拓扑选择，`endpoints` 分别填写对应节点地址，Sentinel 还需 `master_name` |
+| `master_name` | 无 | 仅 `mode="sentinel"` 时必填，填写 Sentinel 监控的主节点服务名 |
 | `endpoints` | `["redis://127.0.0.1:6379"]` | Redis 连接地址；`redis://` 使用明文传输，`rediss://` 使用 TLS |
 | `username` | `""` | Redis ACL 用户名 |
 | `password_env` | `""` | 存放 Redis 密码的环境变量名 |

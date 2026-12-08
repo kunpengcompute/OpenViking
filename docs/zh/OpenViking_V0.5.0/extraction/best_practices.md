@@ -30,6 +30,8 @@
 
 补丁包含 PR 的最终实现、测试、可选 NLP 依赖、LoCoMo 导入调整及特性文档，另补齐官方基线 benchmark 与 SDK 的两处兼容性修复，共 53 个文件：导入通过 `options.created_at` 保留消息时间，QA 同时支持字典和对象形式的检索结果，避免已召回记忆被跳过。目标为官方 `v0.5.0` 标签，commit 为 `20f9c11362ad16193b0daa4a414e1095061af427`。补丁不包含 CacheFS、QueueFS 或 PathLock 实现修改。将补丁保存在待安装源码目录之外，再执行：
 
+已经包含 PR #23 的代码不能再次应用同一补丁；请在下述干净的官方基线上应用。
+
 ```bash
 export BENCH_ROOT="$HOME/ov-extraction-bench"
 export OV_REPO="$BENCH_ROOT/OpenViking"
@@ -45,7 +47,7 @@ git -C "$OV_REPO" diff --check
 git -C "$OV_REPO" diff --stat
 ```
 
-确认 HEAD 与上述基线一致，且所有检查成功后再安装。该文件是合并后的差异补丁，使用 `git apply`；不需要逐个 cherry-pick PR 提交。保存基线 commit 和补丁 SHA-256；已经包含 PR #23 的代码不能再次应用同一补丁。
+确认 HEAD 与上述基线一致，且所有检查成功后再安装。该文件是合并后的差异补丁，使用 `git apply`；不需要逐个 cherry-pick PR 提交。保存基线 commit 和补丁 SHA-256。
 
 ### 2.2 安装依赖和 NLP 模型
 
@@ -162,11 +164,31 @@ ov_api -X POST "$OV_URL/api/v1/sessions/$SID/messages" \
 ov_api -X POST "$OV_URL/api/v1/sessions/$SID/commit" \
   --data '{"telemetry":true}' > "$CASE_OUT/commit.json"
 TASK_ID=$(jq -r '.result.task_id' "$CASE_OUT/commit.json")
-ov_api "$OV_URL/api/v1/tasks/$TASK_ID" > "$CASE_OUT/task.json"
+wait_for_task() {
+  local task_id="$1"
+  local task_deadline=$((SECONDS + 1200))
+  local task_status
+  while (( SECONDS < task_deadline )); do
+    ov_api --max-time 10 "$OV_URL/api/v1/tasks/$task_id" > "$CASE_OUT/task.json" || return 1
+    task_status=$(jq -er '.result.status' "$CASE_OUT/task.json") || return 1
+    case "$task_status" in
+      completed) return 0 ;;
+      failed|cancelled)
+        printf '任务 %s；查看 %s/task.json\n' "$task_status" "$CASE_OUT" >&2
+        return 1 ;;
+    esac
+    sleep 1
+  done
+  printf '等待任务超过20分钟；查看 %s/task.json\n' "$CASE_OUT" >&2
+  return 1
+}
+wait_for_task "$TASK_ID" || exit 1
 jq '.result.status, .result.result.token_usage' "$CASE_OUT/task.json"
 ```
 
 每秒查询任务，直至 `status=completed`；`failed`、`cancelled` 或等待超过 20 分钟时保存结果并处理失败。`commit` 接收成功不等于后台抽取及向量索引已经完成。`memory_policy` 控制允许的记忆类型、self/peer 范围及工作记忆，原有策略仍然生效。
+
+创建会话时显式传入 `auto_commit_policy=null`，表示关闭自动提交；本例只在调用 `/commit` 时提交，避免后台自动提交干扰测试。
 
 ### 3.3 开启 coverage 证据融合
 
@@ -185,6 +207,7 @@ jq '.result | {n_evidence,evidence,facts,diagnostics}' "$CASE_OUT/evidence.json"
 
 | 参数 | 作用与边界 |
 | --- | --- |
+| `target_uri` | 默认当前用户根 URI；本例为 `viking://user/$TEST_USER`。显式指定时只接受有访问权限的 `viking://user/{user_id}` 根 URI，不能改成记忆子目录或无权访问的其他用户 |
 | `strategy` | 默认 `legacy`；使用辅助记忆、事件、图或时间通道时必须设为 `coverage` |
 | `top_k` / `candidate_limit` | 最终原文条数预算 / 候选上限，均为 1–50；数量相同不代表两种接口返回相同内容量 |
 | `max_supplementary_queries` | 规则补查询次数，0–3，默认 2；补查询不调用 LLM |
@@ -231,12 +254,23 @@ jq '.result | {n_evidence,evidence,facts,diagnostics}' "$CASE_OUT/evidence.json"
 
 不使用 rerank 时，两组都将命令中的 `--single-search-rerank-limit` 改为 `0`。不要让另一组单独关闭摘要、改变记忆类型或跳过失败题。全量正式验收以 CPU 920B 为目标，记录实际 CPU、核数、内存及运行时版本；其他硬件的结果只代表对应环境。
 
-准备 LoCoMo `locomo10.json`，记录数据 SHA-256、样本数、非空会话数、各 category 题数。现有脚本跳过 category 5，以下命令覆盖全部样本的 **category 1–4**，不能称为全题验收；全题验收需另补不可回答题的执行、判分和 Token。首次可用独立空间预跑 sample0，正式运行不复用预跑记忆或用量。
+从 [LoCoMo 官方数据文件](https://github.com/snap-research/locomo/blob/main/data/locomo10.json)获取 `locomo10.json`，保存到本轮数据目录：
+
+```bash
+mkdir -p "$BENCH_ROOT/data"
+curl -fL --retry 3 \
+  https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json \
+  -o "$BENCH_ROOT/data/locomo10.json"
+python -m json.tool "$BENCH_ROOT/data/locomo10.json" > /dev/null
+sha256sum "$BENCH_ROOT/data/locomo10.json"
+```
+
+离线环境可在可联网机器下载后复制到该位置，核对传输前后的 SHA-256。记录实际数据 SHA-256、样本数、非空会话数、各 category 题数。现有脚本跳过 category 5，以下命令覆盖全部样本的 **category 1–4**，不能称为全题验收；全题验收需另补不可回答题的执行、判分和 Token。首次可用独立空间预跑 sample0，正式运行不复用预跑记忆或用量。
 
 ### 4.2 准备两组配置
 
 ```bash
-export LOCOMO_DATA='<locomo10.json的绝对路径>'
+export LOCOMO_DATA="$BENCH_ROOT/data/locomo10.json"
 export ACCEPT_ROOT="$BENCH_ROOT/acceptance/$(date +%Y%m%d-%H%M%S)"
 export OV_URL='http://127.0.0.1:1933'
 mkdir -p "$ACCEPT_ROOT"
@@ -318,6 +352,20 @@ python "$OV_REPO/benchmark/locomo/openviking/stat_judge_result.py" \
 核对 `question_id` 完整且不重复，`response`、`token_usage`、`memory_chars` 可追溯，检索上下文应非空。默认 CSV 不写来源轨迹；可用外置 runner 记录 URI 和请求 ID，或按需增加 `--debug-print-model-input`（同时保存完整提示，注意数据访问范围）查看 `retrieved_uris_by_iteration`。不能把未解析召回结果或空上下文的回答当作有效检索测试。`memory_prompt_tokens` 只表示记忆文本量，不是回答模型完整用量。
 
 当前答题脚本再次执行会重新处理输入题目。补跑时按 `--sample`、`--question-index` 将缺失题写入独立 CSV，再按 `question_id` 合并。判分应全部为 `CORRECT` / `WRONG`；判分服务错误补判，业务空回答、超时及重试耗尽计不成功，仍保留在固定题目分母中。Judge 读取 gold evidence 只用于判分，不提供给回答模型。
+
+例如，补跑原始数据集中的一条缺失题；两个索引均从 0 开始，替换为实际缺失题的索引，并保持与原测试相同的配置和检索参数：
+
+```bash
+export MISSING_SAMPLE=0 MISSING_QUESTION=0
+python "$OV_REPO/benchmark/locomo/openviking/run_eval.py" "$LOCOMO_DATA" \
+  --openviking-url "$OV_URL" \
+  --sample "$MISSING_SAMPLE" --question-index "$MISSING_QUESTION" \
+  --output "$ACCEPT_ROOT/$GROUP/qa_retry_${MISSING_SAMPLE}_${MISSING_QUESTION}.csv" \
+  --threads 1 --single-search-context-limit 50 --single-search-rerank-limit 10 \
+  --single-search-max-context-chars 30000
+```
+
+仅将补跑 CSV 中原 `qa.csv` 缺失的 `question_id` 合入，保留原有记录、不重复追加；合并后重新执行本节的判分和统计，并按第 4.5 节检查完整性。补跑实际发生的模型用量也计入本组。
 
 ### 4.5 汇总正确率和 Token
 

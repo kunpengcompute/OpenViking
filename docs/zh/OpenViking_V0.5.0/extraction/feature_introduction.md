@@ -2,6 +2,10 @@
 
 本特性提供可配置的确定性记忆抽取、原文证据融合及来源生命周期管理。纯文本候选生成由规则和 NLP 完成，减少该阶段的 LLM 调用；记忆写入仍复用共享更新器、既有模板和账户隔离。
 
+本文适用于官方 `v0.5.0` 基线加本交付仓库的[记忆抽取补丁](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch)，以补丁提供的能力为准；不能仅凭版本号判断新增接口是否可用。
+
+确定性抽取适用于规则和 NLP 能够识别的纯文本事实、数量及明确事件，并保留原文来源；需要 LLM 处理复杂表达时可显式切回 ReAct，按业务数据验证质量。只需基础原文检索时使用 `legacy`；需要规则补查询以及记忆、事件、图或时间辅助证据时使用 `coverage`。不适用条件见[使用边界](#使用边界)。
+
 ## 快速开始
 
 先按[最佳实践](best_practices.md)部署，安装可选依赖及语言模型，完成基础配置：
@@ -13,7 +17,7 @@ python -m spacy download zh_core_web_lg
 openviking-server init
 ```
 
-在 `ov.conf` 的 `memory` 中合并以下设置，保留已有存储、模型和鉴权配置：
+在实际启动服务使用的 `ov.conf` 的 `memory` 中合并以下设置，保留已有存储、模型和鉴权配置。`openviking-server init` 默认生成 `~/.openviking/ov.conf`；若使用自定义位置，修改并通过 `--config` 指定同一文件：
 
 ```json
 {
@@ -32,7 +36,21 @@ openviking-server doctor
 openviking-server --config ~/.openviking/ov.conf
 ```
 
-正常添加消息并提交会话即可触发归档和后台抽取，无需新的抽取接口。提交返回 `task_id` 后，通过 `GET /api/v1/tasks/{task_id}` 等待完成，再检查记忆和索引。
+正常添加消息并提交会话即可触发归档和后台抽取，无需新的抽取接口。提交返回 `task_id` 后，用相同的写入身份查询任务；以下示例需要 `curl` 和 `jq`：
+
+```bash
+export OV_API_KEY='<当前用户的服务凭据>'
+export TEST_USER='<写入时的用户ID>'
+export TASK_ID='<提交返回的task_id>'
+curl -fsS "http://127.0.0.1:1933/api/v1/tasks/$TASK_ID" \
+  -H "X-API-Key: $OV_API_KEY" -H "X-OpenViking-User: $TEST_USER" \
+  > task.json
+jq '.result | {status, result}' task.json
+```
+
+非默认账户还需带上与写入相同的 `X-OpenViking-Account` 请求头。`pending`、`running` 或 `cancelling` 不是成功终态；继续查询，直到 `completed`，遇到 `failed`、`cancelled` 或超时则先处理失败。可直接使用[最佳实践的有界轮询示例](best_practices.md#32-写入和提交示例)。
+
+任务完成后，将下文查询中的 `query` 换成刚提交的内容或相关问题：核对 `evidence` 中的原文和来源，在启用 `use_memories` 后检查预期事实及其来源，并查看 `diagnostics.embeddings` 的向量覆盖率和 pending/failed 数。若需语义检索，应先确认所需向量就绪；任务完成或 HTTP 200 均不能单独证明所有向量已生成。
 
 ## 抽取对象
 
@@ -72,17 +90,18 @@ curl -fsS -X POST http://127.0.0.1:1933/api/v1/search/find_evidence \
 
 ## 配置项
 
-| 参数 | 默认值 | 说明 |
-| --- | --- | --- |
-| `memory.deterministic_extract_enabled` | 未设置 | 显式 `true` 启用，`false` 切回 ReAct；未设置时读取 `OV_DETERMINISTIC_EXTRACT`，仅 `0` 关闭，默认开启 |
-| `memory.spacy_model_en` / `spacy_model_zh` | `en_core_web_sm` / `zh_core_web_sm` | 可改用示例中的 lg 模型；模型缺失时告警并规则降级 |
-| `memory.evidence_graph_write_enabled` | `false` | 在后续归档时建立实体和时间窗口图 |
-| `strategy` | `legacy` | `coverage` 增加有界补查询、来源核验及融合证据选择 |
-| `top_k` / `candidate_limit` | 15 / 50 | 最终原文预算 / 候选上限，取值均为 1–50 |
-| `max_supplementary_queries` | 2 | 规则补查询次数，取值 0–3，不调用 LLM |
-| `use_semantic` | `false` | 使用当前账户的 embedding 检索原文 |
-| `use_memories` / `use_events` / `use_graph` / `use_time` | 均为 `false` | 辅助通道，要求 `strategy=coverage` |
-| `event_top_k` | 2 | 事件候选数，取值 1–20 |
+| 参数 | 设置位置 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `memory.extraction_enabled` | `ov.conf` | `true` | 长期记忆抽取总开关；关闭时仍可归档会话，但不执行记忆抽取；设为 `true` 后再由下一项选择确定性抽取或 ReAct |
+| `memory.deterministic_extract_enabled` | `ov.conf` | 未设置 | 显式 `true` 启用，`false` 切回 ReAct；未设置时读取 `OV_DETERMINISTIC_EXTRACT`，仅 `0` 关闭，默认开启 |
+| `memory.spacy_model_en` / `spacy_model_zh` | `ov.conf` | `en_core_web_sm` / `zh_core_web_sm` | 可改用示例中的 lg 模型；模型缺失时告警并规则降级 |
+| `memory.evidence_graph_write_enabled` | `ov.conf` | `false` | 在后续归档时建立实体和时间窗口图 |
+| `strategy` | `find_evidence` 请求体 | `legacy` | 可选 `legacy`（基础原文检索，可选语义检索）或 `coverage`（增加有界补查询、来源核验及融合证据选择；需要辅助通道时选择此项） |
+| `top_k` / `candidate_limit` | `find_evidence` 请求体 | 15 / 50 | 最终原文预算 / 候选上限，取值均为 1–50 |
+| `max_supplementary_queries` | `find_evidence` 请求体 | 2 | 规则补查询次数，取值 0–3，不调用 LLM |
+| `use_semantic` | `find_evidence` 请求体 | `false` | 使用当前账户的 embedding 检索原文 |
+| `use_memories` / `use_events` / `use_graph` / `use_time` | `find_evidence` 请求体 | 均为 `false` | 辅助通道，要求 `strategy=coverage` |
+| `event_top_k` | `find_evidence` 请求体 | 2 | 事件候选数，取值 1–20 |
 
 ## 整体架构
 

@@ -10,7 +10,7 @@ Agent 记忆系统会反复读取小文件、摘要和目录。缓存层把这�
 - **目录和搜索加速**：复用原始目录列表缓存，并缓存 stat、tree、glob、grep 的参数化查询结果；开启 `cached_traversal` 后，遍历还可以复用目录和文件缓存。
 - **写后更新**：经过 OpenViking 的写入、删除和移动会更新或失效相关缓存，后端仍是真实数据来源。
 - **减少重复回源**：同一进程内，多个请求同时读取同一个未缓存对象时，会尝试合并回源请求。
-- **可替换缓存系统**：Redis 为内置 Provider，也可以通过 DynamicProvider 接入其他缓存系统。
+- **可替换缓存系统**：Redis 为内置 Provider，也可以通过 [DynamicProvider](feature_introduction.md#dynamicprovider) 接入其他缓存系统。
 
 当前使用边界：同一个缓存 namespace 只由一个 OpenViking/RAGFS 进程写入，所有文件变更都经过 OpenViking，不要绕过它直接修改本地数据文件或 MinIO 对象。分布式路径锁不能解除这一限制。
 
@@ -32,6 +32,8 @@ Locust -> OpenViking -> 文件系统缓存 -> Redis（缓存数据）
 
 安装 Docker 后，在独立测试环境执行。以下密码和镜像版本应按实际环境设置，示例只允许本机连接 Redis。
 
+执行者需具有连接 Docker daemon 和运行容器的权限。先执行 `docker info > /dev/null`；若提示无法连接或权限不足，先由环境管理员确认 Docker 服务及账号权限，再执行下述命令。
+
 ```bash
 export REDIS_PASSWORD='<Redis测试密码>'
 export REDIS_DATA_DIR="$HOME/ov-cache-redis"
@@ -41,6 +43,12 @@ docker run -d --name ov-cache-redis -p 127.0.0.1:6379:6379 \
   -v "$REDIS_DATA_DIR:/data" -e REDIS_PASSWORD \
   redis:7.2-alpine \
   sh -c 'exec redis-server --requirepass "$REDIS_PASSWORD"'
+```
+
+确认容器已启动且 Redis 可用，以下命令应返回 `PONG`；若失败，先执行 `docker logs ov-cache-redis` 排查，不继续启动依赖它的服务：
+
+```bash
+docker exec ov-cache-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping'
 ```
 
 已有同名容器或端口被占用时，换用本轮独立名称和端口。也可以使用已有 Redis；如果部署在其他机器上，需要调整 Redis 监听地址、网络访问和后文的连接地址。
@@ -320,6 +328,10 @@ locust -f "$BENCH_SCRIPTS/locust_cache.py" --headless \
   -u "$LOCUST_USERS" -r "$LOCUST_USERS" -t 300s --host "$OV_HOST" \
   --csv "$BENCH_ROOT/results/${CACHE_MODE}_${WORKLOAD}_u${LOCUST_USERS}"
 ```
+
+`TARGET_QPS` 为非负目标总请求速率：`0` 表示不主动限速；大于 0 时，脚本按 `LOCUST_USERS / TARGET_QPS` 设置每用户 pacing 间隔，实际吞吐仍受请求耗时影响。两组使用相同值，且 `LOCUST_USERS` 应与 `-u` 一致。
+
+`VERIFY_EVERY` 为非负整数，仅控制 `content_read` 的正文长度及 SHA-256 抽样校验：从第 0 个请求起，每隔该数量校验一次；`0` 关闭这项正文校验。HTTP 状态和基本响应检查仍执行，其他 workload 使用各自的结果检查。正式窗口保持同值；较密的校验会增加客户端开销，预热使用 `1000`、正式窗口使用 `100` 的结果不混合统计。
 
 将 `WORKLOAD` 换成表中的其他项目，将 `LOCUST_USERS` 分别设为 **1、8、32**，每次重新执行整个命令块。这样得到 cache off 的 15 组结果。`CACHE_MODE` 只控制结果文件名，实际开关必须修改 `ov.conf`。
 
