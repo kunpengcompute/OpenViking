@@ -2,7 +2,7 @@
 
 通过 Python 直接调用 DeepAgents，完成消息写入、同 Session 的 checkpoint 恢复，以及新 Session 的记忆召回。运行环境和 OV 服务按[部署指南](deployment_guide.md)准备。特性说明见[OpenViking 接入 DeepAgents 实现上下文管理](deepagents_context_management.md)。
 
-## 1. 准备应用配置
+## 准备应用配置
 
 以下命令在部署机器执行，复用 OV 镜像中的 Python 与接入依赖：
 
@@ -47,7 +47,7 @@ OV_RECALL_MAX_TOKENS=1600
 
 `OV_SERVICE_KEY` 从部署配置复制，与 OV Server 的服务密钥一致。应用在创建 Session 时确定配置，同一 Session 的后续 Run 复用该配置。
 
-## 2. 接入代码
+## 接入代码
 
 将以下代码保存为 `$OV_HOME/app/quick_start.py`：
 
@@ -268,11 +268,11 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 
 应用运行于单独的 Python 进程，复用同一 OV 镜像中的依赖；持久化的 checkpoint 位于 `$OV_HOME/app/checkpoint.sqlite`。应用进程可用同一文件重建 Saver。
 
-## 3. 查看结果
+## 查看结果
 
 以下为三轮成功执行的示意输出，仅展示核对所需字段。实际 Session ID、消息数量、召回条数和回答内容随运行结果变化。
 
-### 3.1 第一轮：写入偏好并提交归档
+### 第一轮：写入偏好并提交归档
 
 用户输入：
 
@@ -293,7 +293,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 2. `归档完成: archive_001` 表示程序已确认对应提交任务完成，并从 OV 读到已结束的归档边界。
 3. `会话状态` 在等待归档之前打印，因此其中的 `archive_id` 可以为 `null`。首次使用空记忆空间时，召回条数为 0。
 
-### 3.2 第二轮：重建 Agent 并延续同一 Session
+### 第二轮：重建 Agent 并延续同一 Session
 
 用户输入：
 
@@ -314,7 +314,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 2. `write_index` 在第一轮基础上继续推进，表示写入进度跨请求延续。
 3. `cached_messages` 可以因加载历史摘要而减少。回答应能复述第一轮偏好；本轮的召回条数以实际结果为准。
 
-### 3.3 第三轮：在新 Session 召回长期记忆
+### 第三轮：在新 Session 召回长期记忆
 
 用户输入：
 
@@ -339,7 +339,7 @@ Quick Start 完成：写入、checkpoint 恢复和跨 Session 召回已验证
 
 记忆提取结果取决于模型与内容。第三轮零命中时，依次核对提交任务、OV 记忆提取日志、Embedding 配置和 Reader 检索范围；程序保留 checkpoint，便于查看会话状态。
 
-## 4. 应用接入约定
+## 应用接入约定
 
 - **身份**：从应用认证与会话记录取得 account、user、actor peer 和 session_id，通过 `ainvoke(..., context=RequestContext(identity))` 传入；`run_id` 标识本次请求。
 - **Session**：固定绑定 account、user 和 actor peer；身份组合变化时创建独立 Session。同 Session 使用固定配置，并由应用串行执行各轮请求。

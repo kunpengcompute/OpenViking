@@ -2,7 +2,7 @@
 
 本文说明 OpenViking 0.4.1 服务及 DeepAgents 接入所需运行环境的部署方法，通过单个容器安装 OV 服务、HTTP SDK 和接入依赖。SDK 初始化、Middleware 配置及 Agent 调用详见 [Quick Start](quick_start.md)。
 
-## 1. 环境与配套
+## 环境与配套
 
 - 运行平台：鲲鹏 920B 7282C（ARM64），openEuler 24.03 LTS SP3。
 - OV 服务起配：1 个物理核、2 GiB 内存、20 GiB 本地 SSD 持久化空间。
@@ -44,7 +44,7 @@ docker run --rm openeuler/openeuler:24.03-lts-sp3 uname -m
 3. `docker info` 输出服务端版本、`Arch=aarch64`（或 `arm64`）及 `OS=linux`，表示当前用户可以访问 Docker 服务。
 4. 容器命令输出 `aarch64` 且正常退出，表示基础镜像可获取、容器可正常运行。首次执行时会拉取该镜像。
 
-## 2. 拉取开源基线并应用补丁
+## 拉取开源基线并应用补丁
 
 从 GitHub 官方仓库拉取 OpenViking `v0.4.1` 基线，从 GitCode 交付仓库获取补丁、管理脚本和文档：
 
@@ -87,7 +87,7 @@ cd ../openviking-source
 
 后续构建命令均在 `openviking-source` 目录执行。
 
-## 3. 构建 OV 镜像
+## 构建 OV 镜像
 
 补丁源码包含 `Dockerfile.ov` 和配套的 `Dockerfile.ov.dockerignore`。在源码目录执行：
 
@@ -97,7 +97,7 @@ DOCKER_BUILDKIT=1 docker build -f Dockerfile.ov -t openviking-context:0.4.1 .
 
 `Dockerfile.ov` 中的 `.[deepagents]` 表示安装当前目录的 OpenViking 源码，以及 `pyproject.toml` 中 `deepagents` 可选依赖组声明的第三方包。`langchain-openai` 和 `python-dotenv` 分别用于 Quick Start 的模型调用和环境文件加载。镜像因此包含 OV 服务、HTTP SDK 及完整的 DeepAgents 接入运行依赖；构建阶段同时检查 RAGFS 与 VectorDB 原生扩展。
 
-## 4. 配置模型、认证和持久化
+## 配置模型、认证和持久化
 
 `OV_HOME` 是宿主机上的运行目录，建议使用绝对路径。`config` 保存配置和凭据，`data` 保存需要跨容器重建保留的 OV 数据。后续启动服务和运行 Quick Start 时使用同一个 `OV_HOME`。
 
@@ -177,7 +177,7 @@ chmod 600 "$OV_HOME/config/runtime.env" "$OV_HOME/config/ov.conf"
 
 OV 加载配置时将环境变量展开到 JSON。模型凭据由容器运行时注入；配置目录只读挂载，消息、归档、工具原文和索引写入数据目录。
 
-## 5. 启动与健康检查
+## 启动与健康检查
 
 ```bash
 docker run -d --name openviking-context --restart unless-stopped \
@@ -206,7 +206,7 @@ docker logs --tail 100 openviking-context
 
 `/health` 验证进程存活，`/ready` 验证基础组件就绪；模型访问、写入、提交和召回由 Quick Start 验证。
 
-## 6. 术语表
+## 术语表
 
 | 术语 | 说明 |
 |---|---|
