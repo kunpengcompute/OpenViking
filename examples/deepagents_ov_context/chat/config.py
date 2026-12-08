@@ -115,10 +115,10 @@ class ChatOVPolicy(BaseSettings):
         return targets
 
 
-def load_ov_policy(env_file: Path | None = None) -> ChatOVPolicy:
+def load_ov_policy(env_file: Path | None = None, **read_limits: int) -> ChatOVPolicy:
     if env_file is not None and not env_file.is_file():
         raise ValueError(f"Chat environment file not found: {env_file}")
-    return ChatOVPolicy(env_file=env_file)
+    return ChatOVPolicy(env_file=env_file, **read_limits)
 
 
 class ReaderEnvironment(BaseSettings):

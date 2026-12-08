@@ -136,8 +136,16 @@ class OVReadLimits:
     """Shared across Chat Runs, with separate capacity for session context."""
 
     def __init__(self, *, recall: int, context: int) -> None:
+        self.recall_capacity = recall
+        self.context_capacity = context
         self.recall_slots = asyncio.BoundedSemaphore(recall)
         self.context_slots = asyncio.BoundedSemaphore(context)
+
+    def policy_values(self) -> dict[str, int]:
+        return {
+            "max_inflight_recall_reads": self.recall_capacity,
+            "max_inflight_context_reads": self.context_capacity,
+        }
 
 
 class OVReadCapacityError(ContextReadError):
