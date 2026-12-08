@@ -160,6 +160,30 @@ async def test_write_file_invalidates_cache(monkeypatch):
     assert fake.read_calls == 2
 
 
+async def test_write_by_record_id_invalidates_resolved_cache_entry(monkeypatch):
+    """按记录 ID 写入时，失效必须落在 resolve_uri 解析后的 URI 上。
+
+    读缓存以解析后的 URI 作为键，若写路径用原始记录 ID 失效，缓存条目会残留
+    到 TTL 到期（最多 600 秒）。这里用 monkeypatch 模拟记录 ID → URI 解析。
+    """
+    fs, fake = _make_fs()
+    uri = "viking://resources/notes.txt"
+    record_id = "a" * 32
+    fake.files[_path(fs, uri)] = b"before"
+    monkeypatch.setattr(fs, "_ensure_access", AsyncMock())
+
+    async def _resolve(uri_or_id: str, ctx: Any) -> str:
+        return uri if uri_or_id == record_id else uri_or_id
+
+    monkeypatch.setattr(fs, "resolve_uri", _resolve)
+
+    assert await fs.read_file(uri, ctx=_ctx()) == "before"
+    await fs.write_file(record_id, "after", ctx=_ctx())
+
+    assert await fs.read_file(uri, ctx=_ctx()) == "after"
+    assert fake.read_calls == 2
+
+
 async def test_append_file_invalidates_cache(monkeypatch):
     fs, fake = _make_fs()
     uri = "viking://resources/notes.txt"
@@ -654,4 +678,19 @@ async def test_mv_invalidates_source_and_target(monkeypatch):
     await fs.mv(src, dst, ctx=ctx)
 
     assert READ_CACHE.get(src_key, READ_CACHE.version(src)) is None
+    assert READ_CACHE.get(dst_key, READ_CACHE.version(dst)) is None
+
+
+async def test_cp_invalidates_target_cache(monkeypatch):
+    """cp 走底层复制，不经 write_file/rm，目标缓存必须显式失效。"""
+    fs = _mv_fs(monkeypatch)
+    monkeypatch.setattr(fs, "_ensure_copy_source_access", AsyncMock())
+    ctx = _ctx()
+    src = "viking://resources/source.md"
+    dst = "viking://resources/target.md"
+    dst_key = _read_cache.make_key(ctx, dst)
+    READ_CACHE.put(dst_key, "stale-target", READ_CACHE.version(dst))
+
+    await fs.cp(src, dst, ctx=ctx)
+
     assert READ_CACHE.get(dst_key, READ_CACHE.version(dst)) is None

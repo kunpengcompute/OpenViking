@@ -238,6 +238,9 @@ class _OpsMixin:
     ) -> Dict[str, Any]:
         """Delete file/directory + recursively update vector index.
 
+        ``uri`` accepts a Viking URI or a 32-char hex vector record id; the latter is
+        resolved first so cache invalidation targets the same key as ``read_file``.
+
         This method is idempotent: deleting a non-existent file succeeds
         after cleaning up any orphan index records.
 
@@ -257,7 +260,11 @@ class _OpsMixin:
         """
         from openviking.storage.errors import LockAcquisitionError, ResourceBusyError
 
-        guard_ctx = replace(self._ctx_or_default(ctx), bypass_acl=True)
+        real_ctx = self._ctx_or_default(ctx)
+        # 与读路径同源寻址：读缓存以 resolve_uri 解析后的 URI 为键，失效也必须
+        # 用解析后的 URI，否则记录 ID 等形态会失效到另一个键（残留至 TTL 到期）。
+        uri = await self.resolve_uri(uri, real_ctx)
+        guard_ctx = replace(real_ctx, bypass_acl=True)
         await self._ensure_access(uri, guard_ctx, action=AclAction.MANAGE)
         await self._ensure_access(uri, ctx, action=AclAction.WRITE)
         path = self._uri_to_path(uri, ctx=ctx)
@@ -376,6 +383,9 @@ class _OpsMixin:
     ) -> Dict[str, Any]:
         """Delete a file/directory from AGFS storage only, skipping vector-index cleanup.
 
+        ``uri`` accepts a Viking URI or a 32-char hex vector record id; the latter is
+        resolved first so cache invalidation targets the same key as ``read_file``.
+
         Unlike :meth:`rm`, this never touches the vector store. Use it for URIs
         that carry no vector-index records — e.g. raw temporary uploads under
         ``viking://upload`` — so cleanup avoids pointless ``delete_by_filter``
@@ -389,6 +399,7 @@ class _OpsMixin:
         must guarantee the target is not concurrently mutated (best-effort
         cleanup of already-expired, uniquely-named upload directories).
         """
+        uri = await self.resolve_uri(uri, self._ctx_or_default(ctx))
         path = self._uri_to_path(uri, ctx=ctx)
         result = await self._async_agfs.rm(
             path,
@@ -408,6 +419,11 @@ class _OpsMixin:
         lease_ref: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         """Copy a file or directory together with its vector records."""
+        # 解析必须先于归一化：记录 ID 只有在这里才能还原成规范 URI，
+        # 归一化要求传入的已是 viking:// URI，晚于它解析则永不生效。
+        real_ctx = self._ctx_or_default(ctx)
+        old_uri = await self.resolve_uri(old_uri, real_ctx)
+        new_uri = await self.resolve_uri(new_uri, real_ctx)
         old_uri = self._normalize_transfer_uri(old_uri)
         new_uri = self._normalize_transfer_uri(new_uri)
         await self._ensure_copy_source_access(old_uri, recursive=recursive, ctx=ctx)
@@ -503,6 +519,12 @@ class _OpsMixin:
                     "restored": vector_result.restored,
                     "batches": vector_result.batches,
                 }
+            # 读缓存须与存储保持一致：cp 直接走底层复制，不经过 rm()，这里失效目标端；
+            # 目录复制按前缀失效，覆盖目标子树下的所有条目。
+            if is_dir:
+                _READ_CACHE.invalidate_prefix(new_uri)
+            else:
+                _READ_CACHE.invalidate(new_uri)
             logger.info(
                 "Filesystem transfer completed: operation_id=%s operation=copy "
                 "object_type=%s recursive=%s result=success",
@@ -711,6 +733,10 @@ class _OpsMixin:
         On VectorDB update failure the copy is cleaned up so the source stays intact.
         """
 
+        # 同 cp：解析先于归一化，否则记录 ID 会被归一化的 URI 校验直接拒绝。
+        real_ctx = self._ctx_or_default(ctx)
+        old_uri = await self.resolve_uri(old_uri, real_ctx)
+        new_uri = await self.resolve_uri(new_uri, real_ctx)
         old_uri = self._normalize_transfer_uri(old_uri)
         new_uri = self._normalize_transfer_uri(new_uri)
         acl_manager = self.acl_manager
@@ -1996,10 +2022,15 @@ class _OpsMixin:
     ) -> None:
         """Write file directly. Encryption lock handled internally by EncryptionWrappedFS.
 
+        ``uri`` accepts a Viking URI or a 32-char hex vector record id; the latter is
+        resolved first so cache invalidation targets the same key as ``read_file``.
+
         When ``auto_pathlock`` is False the underlying AGFS write runs with
         automatic pathlock disabled. Only safe for URIs that are never written
         concurrently (e.g. unique-per-request shared upload directories).
         """
+        real_ctx = self._ctx_or_default(ctx)
+        uri = await self.resolve_uri(uri, real_ctx)
         await self._ensure_access(uri, ctx, action=AclAction.WRITE)
         path = self._uri_to_path(uri, ctx=ctx)
         await self._ensure_parent_dirs(path, ctx=ctx, lease_ref=lease_ref)
@@ -2204,10 +2235,15 @@ class _OpsMixin:
     ) -> None:
         """Write single binary file. Encryption lock handled internally by EncryptionWrappedFS.
 
+        ``uri`` accepts a Viking URI or a 32-char hex vector record id; the latter is
+        resolved first so cache invalidation targets the same key as ``read_file``.
+
         When ``auto_pathlock`` is False the underlying AGFS write runs with
         automatic pathlock disabled. Only safe for URIs that are never written
         concurrently (e.g. unique-per-request shared upload directories).
         """
+        real_ctx = self._ctx_or_default(ctx)
+        uri = await self.resolve_uri(uri, real_ctx)
         await self._ensure_access(uri, ctx, action=AclAction.WRITE)
         path = self._uri_to_path(uri, ctx=ctx)
         await self._ensure_parent_dirs(path, ctx=ctx, lease_ref=lease_ref)
@@ -2227,7 +2263,13 @@ class _OpsMixin:
         ctx: Optional[RequestContext] = None,
         lease_ref: Dict[str, Any] | None = None,
     ) -> None:
-        """Append content to file while holding one exact pathlock lease."""
+        """Append content to file while holding one exact pathlock lease.
+
+        ``uri`` accepts a Viking URI or a 32-char hex vector record id; the latter is
+        resolved first so cache invalidation targets the same key as ``read_file``.
+        """
+        real_ctx = self._ctx_or_default(ctx)
+        uri = await self.resolve_uri(uri, real_ctx)
         await self._ensure_access(uri, ctx, action=AclAction.WRITE)
         path = self._uri_to_path(uri, ctx=ctx)
 
@@ -2588,7 +2630,15 @@ class _OpsMixin:
         to_uri: str,
         ctx: Optional[RequestContext] = None,
     ) -> None:
-        """Move file."""
+        """Move file.
+
+        ``from_uri`` / ``to_uri`` accept a Viking URI or a 32-char hex vector record
+        id; the latter is resolved first so cache invalidation targets the same key
+        as ``read_file``.
+        """
+        real_ctx = self._ctx_or_default(ctx)
+        from_uri = await self.resolve_uri(from_uri, real_ctx)
+        to_uri = await self.resolve_uri(to_uri, real_ctx)
         await self._ensure_access(from_uri, ctx, action=AclAction.WRITE)
         await self._ensure_access(to_uri, ctx, action=AclAction.WRITE)
         from_path = self._uri_to_path(from_uri, ctx=ctx)
