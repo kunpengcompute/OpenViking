@@ -184,9 +184,14 @@ stages:
               python-version: "3.14"
           - name: Configure GitHub Git mirror
             run: |
-              git config --global \
-                url."http://git-cdn-service.git-cdn.svc.cluster.local:8000/".insteadOf \
-                "https://github.com/"
+              mirror_url="http://git-cdn-service.git-cdn.svc.cluster.local:8000/"
+              if curl --fail --silent --show-error --connect-timeout 5 --max-time 10 \
+                "${mirror_url}astral-sh/ruff-pre-commit/info/refs?service=git-upload-pack" > /dev/null; then
+                git config --global url."${mirror_url}".insteadOf "https://github.com/"
+              else
+                echo "GitHub Git mirror unavailable; using GitHub directly"
+                git config --global --unset-all url."${mirror_url}".insteadOf || true
+              fi
           - name: Run pre-commit
             uses: openlibing/pre-commit-action@v1.0.0
 
