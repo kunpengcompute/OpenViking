@@ -48,7 +48,7 @@ curl -fsS "http://127.0.0.1:1933/api/v1/tasks/$TASK_ID" \
 jq '.result | {status, result}' task.json
 ```
 
-非默认账户还需带上与写入相同的 `X-OpenViking-Account` 请求头。`pending`、`running` 或 `cancelling` 不是成功终态；继续查询，直到 `completed`，遇到 `failed`、`cancelled` 或超时则先处理失败。可直接使用[最佳实践的有界轮询示例](best_practices.md#32-写入和提交示例)。
+非默认账户还需带上与写入相同的 `X-OpenViking-Account` 请求头。`pending`、`running` 或 `cancelling` 不是成功终态；继续查询，直到 `completed`，遇到 `failed`、`cancelled` 或超时则先处理失败。可直接使用[最佳实践的有界轮询示例](best_practices.md#写入和提交示例)。
 
 任务完成后，将下文查询中的 `query` 换成刚提交的内容或相关问题：核对 `evidence` 中的原文和来源，在启用 `use_memories` 后检查预期事实及其来源，并查看 `diagnostics.embeddings` 的向量覆盖率和 pending/failed 数。若需语义检索，应先确认所需向量就绪；任务完成或 HTTP 200 均不能单独证明所有向量已生成。
 
@@ -131,4 +131,4 @@ find_evidence coverage
 
 原文索引使用用户级 JSON 快照，尚未改为面向超大历史的增量数据库。历史会话索引和图不会自动补建，没有补偿状态的历史缺失向量不自动回填。规则和 NLP 仍可能误判，例如把歌曲名 Yesterday 识别为时间，需按实际业务验证质量。
 
-本特性不依赖 CacheFS，也不修改 QueueFS 或 PathLock 实现。质量和 Token 收益按[最佳实践的 LoCoMo 对照流程](best_practices.md#4-如何做性能测试)验证；现有 `run_eval.py` 使用 `find`，没有 coverage 开关，整体检索融合评测需由外置 runner 接入新接口。
+本特性不依赖 CacheFS，也不修改 QueueFS 或 PathLock 实现。质量和 Token 收益按[最佳实践的 LoCoMo 对照流程](best_practices.md#如何做性能测试)验证；现有 `run_eval.py` 使用 `find`，没有 coverage 开关，整体检索融合评测需由外置 runner 接入新接口。

@@ -2,7 +2,7 @@
 
 这份最佳实践介绍如何从 OpenViking **v0.5.0 官方基线**应用记忆抽取优化补丁，启用确定性抽取、原文证据融合检索及来源生命周期管理，并通过 LoCoMo 对照测试检查问答正确率和 Token 消耗。
 
-## 1. 特性简介
+## 特性简介
 
 原有 ReAct 抽取通过 LLM 从会话中生成记忆候选。确定性抽取使用语言分析和规则生成 facts、entities、events 候选，再交给共享记忆更新器写入，减少候选生成阶段的模型调用。
 
@@ -13,7 +13,7 @@
 
 本特性优化的是候选生成及证据组织。摘要、多模态处理、部分记忆合并、embedding 和最终回答仍可能调用模型，不能将“候选阶段零 LLM”理解为整个写入流程零 Token。数量事实保存原始总量、增量或观测值，不自动把多次总量相加，也不保证所有自然语言表达均能正确识别。
 
-## 2. 部署示例
+## 部署示例
 
 可以先使用单机部署：OpenViking 通过本地文件系统保存会话、记忆和原文索引，使用已有 LLM 与 embedding 服务。
 
@@ -24,7 +24,7 @@
 问题 -> find_evidence coverage -> 来源核验、融合与证据选择 -> 应用调用 LLM 回答
 ```
 
-### 2.1 从 v0.5.0 基线应用补丁
+### 从 v0.5.0 基线应用补丁
 
 准备 Python 3.11+、Git、Rust/Cargo（至少 1.91.1）、CMake 和 C/C++ 构建工具。补丁位于本交付仓库的 [patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch)，对应 [PR #23](https://gitcode.com/boostkit/OpenViking/pull/23)，源提交为 `d76f7c580ddf92a3b1b2f88219a46192b8e07c50`。
 
@@ -49,7 +49,7 @@ git -C "$OV_REPO" diff --stat
 
 确认 HEAD 与上述基线一致，且所有检查成功后再安装。该文件是合并后的差异补丁，使用 `git apply`；不需要逐个 cherry-pick PR 提交。保存基线 commit 和补丁 SHA-256。
 
-### 2.2 安装依赖和 NLP 模型
+### 安装依赖和 NLP 模型
 
 ```bash
 python3 -m venv "$BENCH_ROOT/venv"
@@ -68,13 +68,13 @@ openviking-server init
 
 这里固定设计文档中的 spaCy 3.8.18、英文/中文模型 3.8.0。模型缺失时实现会告警并降级到规则，性能验收前应确认两种模型都能加载。源码安装需要构建官方基线的原生扩展；`OV_REQUIRE_RAGFS_BUILD=1` 要求构建成功，不要设置 `OV_SKIP_RAGFS_BUILD=1`。
 
-### 2.3 准备模型服务
+### 准备模型服务
 
 设计文档使用 `deepseek-v4.1-flash`、temperature=0，以及 bge-m3、1024 维 embedding。可以连接已有服务，两组测试应使用相同模型、版本、输入处理及重试配置。下面使用 OpenAI 兼容接口，地址和凭据按实际环境填写，不复用文档中的占位值。
 
-## 3. 如何配置
+## 如何配置
 
-### 3.1 服务端配置
+### 服务端配置
 
 在初始化生成的 `ov.conf` 中合并以下配置，保留所需的其他设置。`<...>` 必须替换为实际值；JSON 不自动展开 shell 环境变量。`storage.workspace` 使用独立的绝对路径。示例采用仅本机访问的 trusted 测试服务。
 
@@ -140,7 +140,7 @@ openviking-server --config "$OPENVIKING_CONFIG_FILE" --host 127.0.0.1 --port 193
 
 在另一个终端激活同一 venv、设置相同路径，执行 `curl -fsS "$OV_URL/ready"`。服务就绪后再写入。已有生产鉴权环境应使用对应的用户凭据和身份，不照搬本机 trusted 配置。
 
-### 3.2 写入和提交示例
+### 写入和提交示例
 
 以下命令需要 `jq`。测试用户与输出目录保持独立；密钥与上文服务配置一致，不写入报告或版本库。
 
@@ -190,7 +190,7 @@ jq '.result.status, .result.result.token_usage' "$CASE_OUT/task.json"
 
 创建会话时显式传入 `auto_commit_policy=null`，表示关闭自动提交；本例只在调用 `/commit` 时提交，避免后台自动提交干扰测试。
 
-### 3.3 开启 coverage 证据融合
+### 开启 coverage 证据融合
 
 在同一用户下查询已归档数据：
 
@@ -222,21 +222,21 @@ jq '.result | {n_evidence,evidence,facts,diagnostics}' "$CASE_OUT/evidence.json"
 
 删除会话沿用 `DELETE /api/v1/sessions/{session_id}`；修正单个纯文本消息使用 `PUT /api/v1/sessions/{session_id}/messages/{message_id}`，请求体为 `{"content":"修正后的内容"}`。清理失败时按响应重试同一请求，不把部分完成当作成功；会话正在提交时，修正可能返回冲突。
 
-### 3.4 已知配置与 benchmark 兼容性问题
+### 已知配置与 benchmark 兼容性问题
 
 以下问题在所列条件下可稳定复现，部署或测试前应检查。
 
 | 问题与触发条件 | 表现 | 处理方式 |
 | --- | --- | --- |
-| 客户端鉴权字段混用：服务端配置了 `server.root_api_key`，但 `ovcli.conf` 仅填写 `root_api_key`，且未通过客户端参数或 `OPENVIKING_API_KEY` 提供密钥 | Python SDK 不将客户端配置中的 `root_api_key` 作为请求密钥，业务请求返回鉴权失败；`/ready` 成功不能证明业务请求鉴权正常 | 按第 4.2 节生成配置，将密钥写入客户端的 `api_key`；本机 trusted 示例中，其值与服务端 `server.root_api_key` 一致。HTTP 请求通过 `X-API-Key` 传入 |
+| 客户端鉴权字段混用：服务端配置了 `server.root_api_key`，但 `ovcli.conf` 仅填写 `root_api_key`，且未通过客户端参数或 `OPENVIKING_API_KEY` 提供密钥 | Python SDK 不将客户端配置中的 `root_api_key` 作为请求密钥，业务请求返回鉴权失败；`/ready` 成功不能证明业务请求鉴权正常 | 按[“准备两组配置”](#准备两组配置)生成配置，将密钥写入客户端的 `api_key`；本机 trusted 示例中，其值与服务端 `server.root_api_key` 一致。HTTP 请求通过 `X-API-Key` 传入 |
 | 导入时间参数与 SDK 不兼容：未适配的 `import_to_ov.py` 直接调用 `add_message(..., created_at=...)` | SDK 不接受该关键字参数，导入报 `TypeError`，无法保留数据集中的消息时间 | 改为 `options={"created_at": msg_created_at}`，无时间时传 `None`；不要通过丢弃时间参数绕过错误，否则相对日期解析和时序检索会受影响 |
 | QA 检索结果解析与 SDK 不兼容：`find` 返回字典，但未适配的 `run_eval.py` 只按对象属性读取结果及条目 | 服务端有召回，QA 却跳过记忆，形成空上下文回答，正确率不能用于评价检索效果 | 同时适配外层 `memories`、`resources`、`skills` 字典字段和内层条目的字典字段；正式运行前核对召回 URI 与实际回答上下文 |
 
-第 2.1 节的交付补丁已包含两处 benchmark SDK 兼容性修复，应用完整补丁后无需再次手工修改脚本。鉴权字段按本文示例配置即可，无需修改服务端鉴权逻辑。若此前已产生导入失败或未解析召回结果的 QA 产物，应在修复并核验后重新执行受影响步骤，不将其混入正式统计。
+[“从 v0.5.0 基线应用补丁”](#从-v050-基线应用补丁)的交付补丁已包含两处 benchmark SDK 兼容性修复，应用完整补丁后无需再次手工修改脚本。鉴权字段按本文示例配置即可，无需修改服务端鉴权逻辑。若此前已产生导入失败或未解析召回结果的 QA 产物，应在修复并核验后重新执行受影响步骤，不将其混入正式统计。
 
-## 4. 如何做性能测试
+## 如何做性能测试
 
-### 4.1 确定对照口径和数据范围
+### 确定对照口径和数据范围
 
 设计文档的主流程只切换抽取方式，两组都使用 `find` 检索。这样观察到的是候选抽取变化及其生成记忆对问答的影响。
 
@@ -267,7 +267,7 @@ sha256sum "$BENCH_ROOT/data/locomo10.json"
 
 离线环境可在可联网机器下载后复制到该位置，核对传输前后的 SHA-256。记录实际数据 SHA-256、样本数、非空会话数、各 category 题数。现有脚本跳过 category 5，以下命令覆盖全部样本的 **category 1–4**，不能称为全题验收；全题验收需另补不可回答题的执行、判分和 Token。首次可用独立空间预跑 sample0，正式运行不复用预跑记忆或用量。
 
-### 4.2 准备两组配置
+### 准备两组配置
 
 ```bash
 export LOCOMO_DATA="$BENCH_ROOT/data/locomo10.json"
@@ -314,7 +314,7 @@ openviking-server --config "$OPENVIKING_CONFIG_FILE" --host 127.0.0.1 --port 193
 
 在另一个终端激活相同 venv，并设置相同的 `GROUP`、服务端/客户端配置变量。回答脚本在客户端读取 `ov.conf` 创建模型，两组客户端也必须指向本组配置。
 
-### 4.3 导入全部会话
+### 导入全部会话
 
 ```bash
 cd "$ACCEPT_ROOT/$GROUP"
@@ -330,7 +330,7 @@ python "$OV_REPO/benchmark/locomo/openviking/import_to_ov.py" \
 
 `vlm_tokens` 是写入阶段 LLM 用量；`embedding_tokens` 单列，`total_tokens` 包含 embedding，不能直接代替 LLM 主指标。补偿及失败重试的实际模型用量也需归入本组，不能因主任务已返回而漏计。
 
-### 4.4 检索、回答与判分
+### 检索、回答与判分
 
 ```bash
 python "$OV_REPO/benchmark/locomo/openviking/run_eval.py" "$LOCOMO_DATA" \
@@ -365,9 +365,9 @@ python "$OV_REPO/benchmark/locomo/openviking/run_eval.py" "$LOCOMO_DATA" \
   --single-search-max-context-chars 30000
 ```
 
-仅将补跑 CSV 中原 `qa.csv` 缺失的 `question_id` 合入，保留原有记录、不重复追加；合并后重新执行本节的判分和统计，并按第 4.5 节检查完整性。补跑实际发生的模型用量也计入本组。
+仅将补跑 CSV 中原 `qa.csv` 缺失的 `question_id` 合入，保留原有记录、不重复追加；合并后重新执行本节的判分和统计，并按[“汇总正确率和 Token”](#汇总正确率和-token)检查完整性。补跑实际发生的模型用量也计入本组。
 
-### 4.5 汇总正确率和 Token
+### 汇总正确率和 Token
 
 设每组固定题目数为 N、正确题数为 C、业务 LLM 总 Token 为 T：
 
@@ -418,9 +418,9 @@ PY
 
 共享导入成本每组只计一次，答错及失败尝试中实际发生的用量仍计入 T。Embedding、非生成式 rerank、judge 分别列示；缺少 usage 的调用标记未知，已观测总量只能作为下界。模型返回的 total 已包含其计入的缓存输入或 reasoning 时，不再次相加。CSV 外的调用用 provider 记录补齐，按调用 ID 去重，不把累计快照当单次用量。
 
-### 4.6 验证检索融合与保留测试产物
+### 验证检索融合与保留测试产物
 
-现有 `run_eval.py` 没有 `find_evidence` 或 coverage 切换参数。上面的 A/B 流程检验抽取优化，不代表已评测检索融合。若评估整体特性，另建独立对照：A 使用 ReAct + `find`，B 使用确定性抽取 + 第 3.3 节的 `find_evidence`，B 在导入前开启图构建；由外置 QA runner 将返回的 `evidence` / `facts` 组装到回答提示。两组固定题目、回答模型、提示结构、字符预算及判分规则，显式记录 rerank 是否一致。
+现有 `run_eval.py` 没有 `find_evidence` 或 coverage 切换参数。上面的 A/B 流程检验抽取优化，不代表已评测检索融合。若评估整体特性，另建独立对照：A 使用 ReAct + `find`，B 使用确定性抽取 + [“开启 coverage 证据融合”](#开启-coverage-证据融合)的 `find_evidence`，B 在导入前开启图构建；由外置 QA runner 将返回的 `evidence` / `facts` 组装到回答提示。两组固定题目、回答模型、提示结构、字符预算及判分规则，显式记录 rerank 是否一致。
 
 整体对照可固定 `top_k=50`、`candidate_limit=50`、补查询最多 2 次及全部 `use_*` 开关开启。`find` 的 limit 以记忆卡计，`find_evidence` 的 top_k 以原文消息计，不能只因数值相同就认为上下文等价。报告需说明这类结果同时包含抽取与检索变化，不能单独归因于抽取。
 
