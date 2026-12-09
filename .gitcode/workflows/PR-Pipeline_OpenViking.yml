@@ -182,13 +182,13 @@ stages:
             uses: setup-python
             with:
               python-version: "3.14"
+          - name: Configure GitHub Git mirror
+            run: |
+              git config --global \
+                url."http://git-cdn-service.git-cdn.svc.cluster.local:8000/".insteadOf \
+                "https://github.com/"
           - name: Run pre-commit
             uses: openlibing/pre-commit-action@v1.0.0
-            env:
-              # 在 action 内覆盖执行机遗留的 GitHub 内网镜像重写。
-              GIT_CONFIG_COUNT: "1"
-              GIT_CONFIG_KEY_0: url.https://github.com/astral-sh/.insteadOf
-              GIT_CONFIG_VALUE_0: https://github.com/astral-sh/
 
       build:
         name: build
