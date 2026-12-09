@@ -182,18 +182,13 @@ stages:
             uses: setup-python
             with:
               python-version: "3.14"
-          - name: Configure GitHub Git mirror
-            run: |
-              mirror_url="http://git-cdn-service.git-cdn.svc.cluster.local:8000/"
-              if curl --fail --silent --show-error --connect-timeout 5 --max-time 10 \
-                "${mirror_url}astral-sh/ruff-pre-commit/info/refs?service=git-upload-pack" > /dev/null; then
-                git config --global url."${mirror_url}".insteadOf "https://github.com/"
-              else
-                echo "GitHub Git mirror unavailable; using GitHub directly"
-                git config --global --unset-all url."${mirror_url}".insteadOf || true
-              fi
           - name: Run pre-commit
             uses: openlibing/pre-commit-action@v1.0.0
+            env:
+              # 在 action 内覆盖执行机遗留的 GitHub 内网镜像重写。
+              GIT_CONFIG_COUNT: "1"
+              GIT_CONFIG_KEY_0: url.https://github.com/astral-sh/.insteadOf
+              GIT_CONFIG_VALUE_0: https://github.com/astral-sh/
 
       build:
         name: build
