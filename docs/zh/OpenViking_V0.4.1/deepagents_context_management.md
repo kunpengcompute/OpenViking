@@ -2,7 +2,7 @@
 
 `OpenVikingContextMiddleware` 通过 LangChain 异步 Middleware Hook 接入 DeepAgents，将原始消息持久化、工具结果短视图、会话摘要、长期记忆召回和模型输入预算纳入同一条执行链路。DeepAgents 调度模型与工具；OV 服务保存会话数据，执行归档、摘要生成、记忆提取与检索。
 
-## 1. 整体架构
+## 整体架构
 
 ![DeepAgents 与 OpenViking 核心模块调用关系](figures/architecture-overview.svg)
 
@@ -14,9 +14,9 @@
 
 应用在 Session 创建时确定有效配置，为各模块提供预算、超时、检索和提交参数。历史压缩由 OV 归档和上下文刷新链路管理，组装器负责模型输入的预算准入。
 
-## 2. 身份与会话模型
+## 身份与会话模型
 
-### 2.1 身份层次
+### 身份层次
 
 ![身份、Session 与 Run 的关系](figures/identity-session-model.svg)
 
@@ -34,7 +34,7 @@
 
 `RunIdentity.sdk_identity` 提取本次 SDK 调用使用的 `OVIdentity`；`session_key` 由 `(account_id, user_id, actor_peer_id, session_id)` 组成，用于校验缓存归属。单条消息的 `peer_id` 表示消息归属，与请求调用者 `actor_peer_id` 分别传递。
 
-### 2.2 请求身份传递
+### 请求身份传递
 
 1. 应用在 `ainvoke` / `astream` 的运行上下文中传入 `RunIdentity`。
 2. Middleware 默认读取 `runtime.context.identity`，也可以通过 `identity_resolver(state, runtime)` 转换应用的上下文对象。
@@ -43,9 +43,9 @@
 
 身份随调用传递，Agent 创建时配置的共享 SDK、Reader 和 Writer 可以服务多个身份。不同 Session 可以并发执行；同一 Session 的执行、取消清理和 checkpoint 写回由应用串行协调。
 
-## 3. SDK 身份传递与资源生命周期
+## SDK 身份传递与资源生命周期
 
-### 3.1 trusted 模式的请求级身份
+### trusted 模式的请求级身份
 
 ![本次运行身份到 SDK 请求头的传递](figures/sdk-request-identity.svg)
 
@@ -60,7 +60,7 @@ X-OpenViking-Actor-Peer     actor_peer_id
 
 同一 SDK 和 HTTP 连接池可以承载不同身份的并发请求。身份头在请求作用域合成，共享客户端的默认头保持稳定。应用通过 Session 参数传递会话标识，`run_id` 用于应用执行与观测关联。
 
-### 3.2 SDK 和连接池的管理
+### SDK 和连接池的管理
 
 ![应用、SDK、连接池及每 Run Handle 的生命周期](figures/sdk-resource-lifecycle.svg)
 
@@ -68,9 +68,9 @@ X-OpenViking-Actor-Peer     actor_peer_id
 
 通过 URL 和服务凭据由 Handle 自建 SDK 时，Handle 负责初始化并关闭自己创建的 SDK；外部注入的 HTTP 连接池仍由应用管理。初始化锁仅协调 Handle 的 SDK 初始化过程，Session 执行顺序由应用管理。
 
-## 4. OVContext 状态管理
+## OVContext 状态管理
 
-### 4.1 管理范围
+### 管理范围
 
 ![OVContext 与功能组件的协作及关键状态](figures/ovcontext-manager-architecture.svg)
 
@@ -82,7 +82,7 @@ X-OpenViking-Actor-Peer     actor_peer_id
 
 `context_status` 表达缓存可用性：`uninitialized` 表示尚待首次读取，`ready` 表示已获得可用视图，`reload_required` 表示后续需要补读远端上下文。
 
-### 4.2 生命周期与 checkpoint
+### 生命周期与 checkpoint
 
 1. **首次执行**：Middleware 建立并校验 Session，读取 OV 初始视图，绑定 owner，开始本轮 Run。
 2. **Run 内更新**：Writer 返回增量，Reader 返回快照；校验通过后更新缓存与进度，Hook 将 `OVContext.to_state()` 返回到图的 `ov_context` 字段。
@@ -93,13 +93,13 @@ X-OpenViking-Actor-Peer     actor_peer_id
 
 checkpointer 自动保存图状态中的 `ov_context`。应用负责配置 Saver 及其序列化和存储能力；运行时配置对象由应用另行保存。进程重启后继续任务时，应用先完成旧 Run 的恢复或结束处理，再创建新 Run。
 
-## 5. 消息写入与工具短视图
+## 消息写入与工具短视图
 
-### 5.1 写入时机
+### 写入时机
 
 Writer 在本轮准备、助手与工具消息形成后以及任务收尾时，消费原始图消息中 `write_index` 之后的增量。写入成功并保存新游标后，后续调用继续处理新增消息。各阶段的调用顺序由 Hook 编排。
 
-### 5.2 LangChain 到 OV 的格式转换
+### LangChain 到 OV 的格式转换
 
 Writer 使用共享内容编解码函数转换实际发送的字段：
 
@@ -115,7 +115,7 @@ Writer 接收框架聚合完成后的 `HumanMessage`、`AIMessage` 和 `ToolMess
 
 本地消息的 `response_metadata`、`artifact` 等字段保留在原对象中。OV 写入协议保存正文及必要的关联字段；用户源消息 ID 通过专用字段传递，其余原生元数据的保留依赖本地消息及 checkpoint。
 
-### 5.3 增量写入算法
+### 增量写入算法
 
 ![增量转换、预校验、分批写入和缓存更新](figures/message-write-algorithm.svg)
 
@@ -131,7 +131,7 @@ Writer 接收框架聚合完成后的 `HumanMessage`、`AIMessage` 和 `ToolMess
 
 分批写入中途失败时，Writer 通过 `IncompleteWriteError` 携带已确认前缀，本次调用保持原缓存和游标。OV 已写入而 checkpoint 尚未保存的进程退出窗口采用既有游标恢复，可能重复写入；该边界遵循至少一次写入语义。
 
-### 5.4 并行工具结果的短视图关联
+### 并行工具结果的短视图关联
 
 ![本批位置和工具调用 ID 如何关联短视图](figures/tool-short-view-matching.svg)
 
@@ -139,7 +139,7 @@ Writer 为每个工具结果建立临时位置映射。收到 `tool_views` 后�
 
 这种关联方式支持同一助手消息并行调用多个工具，也支持超过 100 条消息的分批写入。每批的位置从本批重新计算，短视图只替换对应工具结果。可选短视图回执无效时记录告警，并沿用该工具的原始正文。
 
-### 5.5 原文回读与系统指引
+### 原文回读与系统指引
 
 系统提示词中的 `[OpenViking Context Guide]` 说明：带有 `[OpenViking tool result externalized]` 标记的正文是短视图；摘要、结构和样本用于快速理解结果。需要精确内容、完整列表或遗漏细节时，模型按 `ref` 回读；已有信息足够时直接使用。
 
@@ -151,9 +151,9 @@ Writer 为每个工具结果建立临时位置映射。收到 `tool_views` 后�
 
 搜索工具合并重复命中窗口，返回字符偏移，单次搜索正文最多 6000 字符；`partial` 标记结果截限。工具从运行上下文取得身份和 Session，模型只提供引用与查询范围。回读片段作为新的工具消息参与后续组装和预算计数。
 
-## 6. Commit 提交与归档进度
+## Commit 提交与归档进度
 
-### 6.1 提交条件
+### 提交条件
 
 `OpenVikingCommitPolicy` 接收 OV 的待归档 `pending_tokens` 和本地已完成轮数，支持以下触发方式：
 
@@ -164,7 +164,7 @@ OV 服务端的空闲提交由 `SessionService._run_auto_commit()` 调度。它�
 
 `keep_recent_count` 控制 Run 内压缩的近期保留起点。正常 Run 结束后，Hook 完成临时状态清理，按 `keep_recent_count=0` 评估提交。本轮完成数通过 `last_completed_run` 去重，成功归档后重置相应累计进度。
 
-### 6.2 提交、归档和读取的关系
+### 提交、归档和读取的关系
 
 提交回执、归档完成、摘要应用和长期记忆检索分别对应不同阶段：
 
@@ -175,15 +175,15 @@ OV 服务端的空闲提交由 `SessionService._run_auto_commit()` 调度。它�
 
 归档编号按数值顺序比较，已应用边界保持单向前进。长期记忆的生成和索引状态由 OV 负责，应用可通过后续检索验证可用性。
 
-### 6.3 提交进度恢复与不确定结果
+### 提交进度恢复与不确定结果
 
 已保存的 `pending_commit.task_id` 用于查询在途任务。任务明确失败或取消时，保留当前缓存与写入游标，清理对应在途标记并返回异常；已知归档就绪时继续刷新视图。
 
 Commit 只对能够确定尚未发送的连接建立错误执行自动重试。请求发送后结果未知时向上传播，由应用核对 OV 状态，避免重复提交。跨进程恢复依赖 checkpoint 保存的已知进度和 OV 的持久化状态；引擎进程内的临时记录随实例释放。
 
-## 7. 上下文读取与记忆召回
+## 上下文读取与记忆召回
 
-### 7.1 会话视图读取
+### 会话视图读取
 
 `OVContextReader.exchange_context()` 根据 Session、请求身份和历史预算调用 `get_session_context`，从同一份响应取得：
 
@@ -199,7 +199,7 @@ Reader 通过 `restore_messages()` 恢复 `HumanMessage`、`AIMessage` 和 `Tool
 
 `latest_finished_archive_id` 表示已结束的归档边界。某次归档失败时，该边界可能配合此前成功生成的摘要返回，调用方同时结合任务状态识别本次提交结果。
 
-### 7.2 长期记忆检索
+### 长期记忆检索
 
 长期记忆与当前 Session 的摘要分别管理。Reader 使用本轮用户原文构造检索请求，检索范围由 `MemoryReaderConfig` 和服务端策略共同确定；配置 user 或 peer 记忆范围时，可以召回同一授权范围内其他 Session 提取的记忆。
 
@@ -210,7 +210,7 @@ Reader 提供两种检索执行方式：
 
 普通记忆与经验记忆分别配置启用范围及额度。召回限制包含候选数量、最终注入数量、内容预算和超时；检索与后续正文读取共享本次召回的截止时间。
 
-### 7.3 单 Run 召回与注入
+### 单 Run 召回与注入
 
 本 Run 首次模型调用执行一次召回尝试。成功、空结果、超时或读取错误都会记录 `recall_done` 和对应结果，后续工具循环沿用本次结果，下一个 Run 重新召回。
 
@@ -226,11 +226,11 @@ Reader 提供两种检索执行方式：
 
 多模态消息在内容块前插入参考文本，保留原内容块。副本保留用户消息 ID，并标记召回注入状态；Writer 继续读取原始图消息，因此召回参考和合成摘要通过模型缓存参与推理。工具实际输出则写入 OV，供原文回读。
 
-可选召回的非鉴权失败返回空召回结果，模型继续执行；鉴权失败向上传播。超时后到达的结果丢弃，避免在本 Run 中途改变记忆视图。
+可选召回的非认证失败返回空召回结果，模型继续执行；认证失败向上传播。超时后到达的结果丢弃，避免在本 Run 中途改变记忆视图。
 
-## 8. 上下文组装与预算管理
+## 上下文组装与预算管理
 
-### 8.1 模型输入顺序
+### 模型输入顺序
 
 组装器基于本次 `ModelRequest` 构建副本，保留模型、工具定义和调用配置。消息排列如下：
 
@@ -253,7 +253,7 @@ ModelRequest
 
 历史消息保持交互顺序。摘要衔接已归档历史，召回提供任务参考，当前用户副本保留一份；用户原文在 Run 结束时恢复。
 
-### 8.2 预算定义
+### 预算定义
 
 设模型总窗口为 `W`、输出预留为 `O`、安全余量为 `S`，预算关系如下：
 
@@ -277,7 +277,7 @@ base_context_limit < capacity_limit < input_limit
 
 Reader 的历史额度覆盖完整摘要及近期消息。召回模块执行独立记忆预算，其实际注入内容计入完整输入。Commit 的 `token_budget` 衡量待归档源消息，与模型完整输入采用不同统计范围，应分别配置。
 
-### 8.3 输入估算
+### 输入估算
 
 `ApproximateTokenCounter` 优先使用模型适配层提供的请求载荷及用量估算能力；通用路径使用共享文本估算器。其文本权重公式为：
 
@@ -289,7 +289,7 @@ T_text = ceil(0.25 × N_other_BMP + 1.5 × N_CJK + 2 × N_other_non_BMP)
 
 计数覆盖系统提示、摘要、历史、本轮输入、召回、工具调用与结果、图片、工具 Schema 和输出格式配置。短视图和回读片段均按实际进入模型的内容计数。预算估算用于准入控制，模型返回的 usage 用于实际 Token 消耗统计。
 
-### 8.4 压缩保留范围与缓存切换
+### 压缩保留范围与缓存切换
 
 ![当前用户锚点、近期完整交互与归档历史的组合](figures/context-refresh-retention.svg)
 
@@ -305,18 +305,18 @@ T_text = ceil(0.25 × N_other_BMP + 1.5 × N_CJK + 2 × N_other_non_BMP)
 
 候选校验成功后统一更新 `messages` 和 `archive_id`。`write_index` 继续对应原始图消息列表，缓存压缩不会重定义该游标。
 
-### 8.5 同步压缩与重新准入
+### 同步压缩与重新准入
 
 1. 计算历史额度，读取或刷新上下文，组装最终请求。
 2. 完整输入达到 `capacity_limit` 或触发输入预算异常时，以 `capacity` 原因请求 Commit；复用已知在途提交，等待归档就绪。
 3. Reader 读取新视图，组装器应用保留计划并重新计数。每次模型调用最多执行一轮容量修复。
-4. 最终输入满足 `input_limit` 后执行模型；提交失败、等待超时、读取失败或修复后仍超限，返回预算异常。鉴权和取消异常沿用其原有类型。
+4. 最终输入满足 `input_limit` 后执行模型；提交失败、等待超时、读取失败或修复后仍超限，返回预算异常。认证和取消异常沿用其原有类型。
 
 `commit_wait_timeout` 默认 300 秒，约束等待归档及刷新过程。读取降级得到的缓存仍执行完整输入准入检查。
 
-## 9. 配置、异常与观测
+## 配置、异常与观测
 
-### 9.1 配置生效范围
+### 配置生效范围
 
 | 配置对象 | 控制范围 |
 |---|---|
@@ -329,15 +329,15 @@ T_text = ceil(0.25 × N_other_BMP + 1.5 × N_CJK + 2 × N_other_non_BMP)
 
 checkpoint 保存 `OVContext` 运行状态；配置快照、凭据和 SDK 资源分别由应用管理。
 
-### 9.2 异常处理
+### 异常处理
 
 - **上下文读取**：`context_failure="raise"` 时返回读取异常；`"host"` 时允许指定读取失败沿用现有缓存并置为 `reload_required`，后续尝试补读。完整摘要超出预算时返回预算相关错误。
-- **可选记忆召回**：非鉴权的检索失败或超时按空结果继续，本 Run 记录已尝试召回。
-- **身份、会话及必需写入**：校验失败或必需操作失败返回异常。鉴权失败和取消沿执行链路传播。
+- **可选记忆召回**：非认证的检索失败或超时按空结果继续，本 Run 记录已尝试召回。
+- **身份、会话及必需写入**：校验失败或必需操作失败返回异常。认证失败和取消沿执行链路传播。
 - **重试**：`retry_attempts` 表示首次调用后的额外次数，0 表示执行一次。读取按暂态错误判断；写入根据已确认结果及发送阶段限制重试；Commit 仅对能够确定尚未发送的连接建立错误执行自动重试。
 - **输入准入**：正常、读取降级及压缩刷新路径统一检查最终输入，超限通过预算异常返回。
 
-### 9.3 结构化观测
+### 结构化观测
 
 `Metrics` 为写入、读取、召回、组装、提交和等待等阶段输出结构化事件，携带 Session / Run 身份、耗时、状态和对应计数。应用可注入同步、非阻塞 sink，将事件统一保存为 JSONL 或接入日志平台；默认实现输出日志。
 
@@ -355,7 +355,7 @@ checkpoint 保存 `OVContext` 运行状态；配置快照、凭据和 SDK 资源
 
 sink 抛出异常时，Middleware 记录 `metrics_sink_failed` 告警及错误栈，主执行链路继续。应用持久化日志时配置访问控制、内容脱敏和保留周期。
 
-## 10. Hook 编排与状态写回
+## Hook 编排与状态写回
 
 上述模块通过五个异步 Hook 组合。下面以一次用户输入、一次工具交互为例：
 

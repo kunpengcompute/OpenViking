@@ -2,7 +2,7 @@
 
 通过 Python 直接调用 DeepAgents，完成消息写入、同 Session 的 checkpoint 恢复，以及新 Session 的记忆召回。运行环境和 OV 服务按[部署指南](deployment_guide.md)准备。特性说明见[OpenViking 接入 DeepAgents 实现上下文管理](deepagents_context_management.md)。
 
-## 1. 准备应用配置
+## 准备应用配置
 
 以下命令在部署机器执行，复用 OV 镜像中的 Python 与接入依赖：
 
@@ -30,9 +30,24 @@ OV_COMMIT_KEEP_RECENT_COUNT=8
 OV_RECALL_MAX_TOKENS=1600
 ```
 
-模型窗口和输出预留按实际模型能力填写。示例将完成轮数阈值设为 1，便于观察提交；应用使用自己的配置值。应用在创建 Session 时确定配置，同 Session 后续 Run 复用该配置。
+| 变量 | 含义及填写方式 |
+|---|---|
+| `OV_URL` | 应用访问 OV Server 的基础地址，使用部署时发布的宿主机地址和端口。同机运行本文示例时使用 `http://127.0.0.1:1933`。 |
+| `OV_ACCOUNT` | OV 中的 account 标识。示例可用 `quickstart`，业务应用填写认证后对应的 account。 |
+| `OV_USER` | account 下的 user 标识。示例可用 `demo-user`，复用已有 account 时填该 account 下的 user。 |
+| `OV_PEER` | 调用 OV 的 Agent 标识，对应 `actor_peer_id`。示例可用 `assistant`，业务应用为各 Agent 使用稳定标识。 |
+| `OV_CONTEXT_WINDOW` | 对话模型的总上下文窗口，单位为 Token。按模型或网关实际支持的窗口填写，示例为 `256000`。 |
+| `OV_OUTPUT_RESERVE` | 为模型输出预留的 Token 数，也是此示例的 `max_tokens`。按所需回答长度设置，并遵守模型的最大输出限制。 |
+| `OV_COMMIT_WAIT_TIMEOUT` | 等待归档的超时，单位为秒，填大于 `0` 的数值。示例 `300` 为 5 分钟，用于中间件等待及示例中的归档轮询。 |
+| `OV_COMMIT_TOKEN_BUDGET` | 计算待归档消息提交阈值的基准，单位为 Token。按会话允许积累的消息量设置，示例为 `256000`。 |
+| `OV_COMMIT_TOKEN_THRESHOLD_RATIO` | 提交阈值占上述基准的比例，填写大于 `0` 且不超过 `0.7` 的小数。示例中 `256000 × 0.7` 等于 `179200` Token。 |
+| `OV_COMMIT_COMPLETED_RUN_THRESHOLD` | 触发策略提交所需的已完成 Run 数，填正整数。示例设为 `1`，每次 Run 结束且有待归档消息时即可观察提交。 |
+| `OV_COMMIT_KEEP_RECENT_COUNT` | Run 内压缩后保留的近期消息条数，填 `0` 至 `10000` 的整数。示例为 `8` 条，实际保留范围还会覆盖完整的工具调用及结果。 |
+| `OV_RECALL_MAX_TOKENS` | 一次召回中可注入模型的记忆 Token 上限，填 `1` 至 `128000` 的整数。示例为 `1600`，此用量计入模型输入。 |
 
-## 2. 接入代码
+`OV_SERVICE_KEY` 从部署配置复制，与 OV Server 的服务密钥一致。应用在创建 Session 时确定配置，同一 Session 的后续 Run 复用该配置。
+
+## 接入代码
 
 将以下代码保存为 `$OV_HOME/app/quick_start.py`：
 
@@ -240,6 +255,8 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
+示例代码中的时间参数均以秒为单位。`ChatOpenAI(timeout=180)` 用于模型请求，`httpx.AsyncClient(timeout=60)` 为 OV SDK 的共享连接池配置 HTTP 超时。每次查询发现归档尚未完成时，`asyncio.sleep(1)` 等待 1 秒后再查询。
+
 运行代码：
 
 ```bash
@@ -251,11 +268,11 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 
 应用运行于单独的 Python 进程，复用同一 OV 镜像中的依赖；持久化的 checkpoint 位于 `$OV_HOME/app/checkpoint.sqlite`。应用进程可用同一文件重建 Saver。
 
-## 3. 查看结果
+## 查看结果
 
 以下为三轮成功执行的示意输出，仅展示核对所需字段。实际 Session ID、消息数量、召回条数和回答内容随运行结果变化。
 
-### 3.1 第一轮：写入偏好并提交归档
+### 第一轮：写入偏好并提交归档
 
 用户输入：
 
@@ -276,7 +293,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 2. `归档完成: archive_001` 表示程序已确认对应提交任务完成，并从 OV 读到已结束的归档边界。
 3. `会话状态` 在等待归档之前打印，因此其中的 `archive_id` 可以为 `null`。首次使用空记忆空间时，召回条数为 0。
 
-### 3.2 第二轮：重建 Agent 并延续同一 Session
+### 第二轮：重建 Agent 并延续同一 Session
 
 用户输入：
 
@@ -297,7 +314,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 2. `write_index` 在第一轮基础上继续推进，表示写入进度跨请求延续。
 3. `cached_messages` 可以因加载历史摘要而减少。回答应能复述第一轮偏好；本轮的召回条数以实际结果为准。
 
-### 3.3 第三轮：在新 Session 召回长期记忆
+### 第三轮：在新 Session 召回长期记忆
 
 用户输入：
 
@@ -322,7 +339,7 @@ Quick Start 完成：写入、checkpoint 恢复和跨 Session 召回已验证
 
 记忆提取结果取决于模型与内容。第三轮零命中时，依次核对提交任务、OV 记忆提取日志、Embedding 配置和 Reader 检索范围；程序保留 checkpoint，便于查看会话状态。
 
-## 4. 应用接入约定
+## 应用接入约定
 
 - **身份**：从应用认证与会话记录取得 account、user、actor peer 和 session_id，通过 `ainvoke(..., context=RequestContext(identity))` 传入；`run_id` 标识本次请求。
 - **Session**：固定绑定 account、user 和 actor peer；身份组合变化时创建独立 Session。同 Session 使用固定配置，并由应用串行执行各轮请求。
