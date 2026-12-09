@@ -74,6 +74,8 @@ class ChatOVPolicy(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="OV_CHAT__", extra="ignore", frozen=True)
     io_timeout: float = Field(default=5, gt=0, le=5, allow_inf_nan=False)
+    max_inflight_recall_reads: int = Field(default=16, ge=1)
+    max_inflight_context_reads: int = Field(default=8, ge=1)
     fail_open: bool = True
     recall_agent_memories: bool = True
 
@@ -113,10 +115,10 @@ class ChatOVPolicy(BaseSettings):
         return targets
 
 
-def load_ov_policy(env_file: Path | None = None) -> ChatOVPolicy:
+def load_ov_policy(env_file: Path | None = None, **read_limits: int) -> ChatOVPolicy:
     if env_file is not None and not env_file.is_file():
         raise ValueError(f"Chat environment file not found: {env_file}")
-    return ChatOVPolicy(env_file=env_file)
+    return ChatOVPolicy(env_file=env_file, **read_limits)
 
 
 class ReaderEnvironment(BaseSettings):

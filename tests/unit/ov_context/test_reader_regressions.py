@@ -292,19 +292,37 @@ async def test_unavailable_service_still_uses_summary_fallback(client):
     "status,error_type", [(401, UnauthenticatedError), (403, PermissionDeniedError)]
 )
 @pytest.mark.parametrize(
-    "body",
+    "body,reason",
     [
-        b"gateway rejection",
-        b'{"detail":"access denied"}',
-        b'{"status":"error","error":{"code":"UNKNOWN"}}',
+        (b"<html>gateway rejection</html>", "response body is not valid JSON"),
+        (b"[]", "JSON response is not an object"),
+        (b'{"detail":"access denied"}', "no recognized OpenViking authentication error"),
+        (
+            b'{"status":"error","error":{"code":"UNKNOWN"}}',
+            "no recognized OpenViking authentication error",
+        ),
     ],
 )
-def test_sdk_preserves_http_auth_classification_without_ov_envelope(status, error_type, body):
+def test_sdk_preserves_http_auth_classification_without_ov_envelope(
+    status, error_type, body, reason
+):
     # The response handler does not need a configured client or personal CLI config.
     client = object.__new__(AsyncHTTPClient)
+    headers = (
+        {"Content-Type": "text/html", "X-Request-ID": "gateway-123"}
+        if body.startswith(b"<html>")
+        else {}
+    )
     with pytest.raises(error_type) as caught:
-        client._handle_response_data(httpx.Response(status, content=body))
+        client._handle_response_data(httpx.Response(status, content=body, headers=headers))
     assert auth_error(caught.value)
+    message = str(caught.value)
+    assert f"HTTP {status}" in message
+    assert reason in message
+    if headers:
+        assert "text/html" in message
+        assert "gateway-123" in message
+        assert "gateway rejection" not in message
 
 
 @pytest.mark.parametrize(

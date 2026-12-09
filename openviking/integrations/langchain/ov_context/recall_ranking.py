@@ -55,7 +55,7 @@ _CJK_STOPWORDS = {
     "请帮",
 }
 _URL = re.compile(r"(?:https?|viking)://[^\s<>\"')]+", re.I)
-_FILE = re.compile(r"(?<!\w)[\w./-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}(?!\w)")
+_FILE = re.compile(r"(?<![\w./-])[\w./-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}(?!\w)")
 _FILE_LOOKUP = re.compile(
     r"查找|搜索|检索|寻找|读取|打开|找到|\b(?:read|open|find|search|locate)\b", re.I
 )
@@ -130,7 +130,7 @@ _TASK_PATTERNS = (
     (
         r"\b(repo|workspace|plugin|service|component|hook|api|tool|package|module)\b|"
         r"仓库|工作区|插件|服务|组件|接口|工具|模块|文件|`[^`]+`|"
-        r"[\w./-]+\.(?:tsx?|jsx?|py|go|rs|java|md|json|ya?ml|toml|sh|sql)\b",
+        r"(?<![\w./-])[\w./-]+\.(?:tsx?|jsx?|py|go|rs|java|md|json|ya?ml|toml|sh|sql)\b",
         2,
     ),
     (r"经验|踩坑|最佳实践|不要再|按之前|avoid|best practice|lesson|pitfall", 1),

@@ -96,6 +96,7 @@ from examples.deepagents_ov_context.chat.profiles import (
     MAX_OUTPUT_TOKENS,
     ExecutionProfile,
     ObservedContextReader,
+    OVReadLimits,
 )
 from examples.deepagents_ov_context.chat.prompts import (
     BROWSER_CONTRACT_VERSION,
@@ -197,7 +198,7 @@ class ModelOutputLimitError(RuntimeError):
 
 class ManualMemoryCommitError(RuntimeError):
     # The guard runs before the graph writes or sends the next user turn.
-    ov_state_consistent = True
+    ov_checkpoint_reusable = True
 
 
 class ArtifactPublishError(RuntimeError):
@@ -311,6 +312,10 @@ class ChatRuntime:
         self.saver = checkpointer
         self.active: dict[str, ActiveRun] = {}
         self.restoring: set[str] = set()
+        self.ov_read_limits = OVReadLimits(
+            recall=settings.ov_policy.max_inflight_recall_reads,
+            context=settings.ov_policy.max_inflight_context_reads,
+        )
         self.ov_http = httpx.AsyncClient(
             timeout=self.settings.ov_policy.wait_budget, trust_env=False
         )
@@ -379,7 +384,7 @@ class ChatRuntime:
             reader_config=load_reader_config(environment.env_file),
             context_config=load_context_config(environment.env_file),
             commit_config=load_commit_defaults(environment.env_file),
-            ov_policy=load_ov_policy(environment.env_file),
+            ov_policy=load_ov_policy(environment.env_file, **self.ov_read_limits.policy_values()),
             enable_todos=load_todo_enabled(environment.env_file),
             thinking=load_model_thinking(environment.env_file),
             model_call_timeout_seconds=load_model_call_timeout(environment.env_file),
@@ -730,7 +735,9 @@ class ChatRuntime:
                 "browser_contract_version": BROWSER_CONTRACT_VERSION,
                 "skills": list(defaults.skill_sources),
                 "office_skills": defaults.office_skills,
-                "ov_policy": defaults.ov_policy.model_dump(mode="json"),
+                "ov_policy": defaults.ov_policy.model_dump(
+                    mode="json", exclude=set(self.ov_read_limits.policy_values())
+                ),
                 "tokens_per_image": 1024,
             },
             context_config=context,
@@ -789,6 +796,7 @@ class ChatRuntime:
             sdk,
             reader_config,
             scope_policy=policy if profile.target_uris is None else None,
+            read_limits=self.ov_read_limits,
         )
         reader.observer = metric
         require_memory_archive = (
@@ -954,7 +962,7 @@ class ChatRuntime:
             except ContextBudgetExceeded as exc:
                 # No graph invocation or OV request has started. Keep its previous
                 # checkpoint intact and allow a corrected input on the same Session.
-                exc.ov_state_consistent = True
+                exc.ov_checkpoint_reusable = True
                 raise
         graph = create_deep_agent(
             model=model,
@@ -1271,7 +1279,7 @@ class ChatRuntime:
             # graph and its persistence checks have completed, so both errors
             # allow the next turn to continue from the existing checkpoint.
             consistent = not cancelled and (
-                artifact_error or bool(getattr(exc, "ov_state_consistent", False))
+                artifact_error or bool(getattr(exc, "ov_checkpoint_reusable", False))
             )
             if not consistent:
                 session.needs_restore = True
@@ -1458,14 +1466,15 @@ def create_app(settings: ChatSettings) -> FastAPI:
 
     @app.get("/api/execution-profiles")
     async def profiles(environment_id: str = "daily") -> dict[str, Any]:
-        environment = runtime().environment(environment_id)
-        defaults = runtime().environment_defaults(environment)
+        rt = runtime()
+        environment = rt.environment(environment_id)
+        defaults = rt.environment_defaults(environment)
         return {
             "modes": ["current", "baseline", "context_only", "ordinary", "experience"],
             "benchmark_evidence": True,
             "environment_id": environment.id,
             "account_id": environment.account_id,
-            "model": runtime().model_config.chat_model,
+            "model": rt.model_config.chat_model,
             "ov_url": environment.ov_url,
             "checkpoint": "AsyncSqliteSaver",
             "browser": bool(defaults.agent_browser),
@@ -1473,7 +1482,7 @@ def create_app(settings: ChatSettings) -> FastAPI:
             "context_defaults": asdict(defaults.context_config),
             "agent_defaults": {"enable_todos": defaults.enable_todos},
             "commit_defaults": commit_config_values(defaults.commit_config),
-            "ov_policy": defaults.ov_policy.model_dump(),
+            "ov_policy": {**defaults.ov_policy.model_dump(), **rt.ov_read_limits.policy_values()},
             "skills": {
                 name: {
                     "skill_md_sha256": hashlib.sha256(

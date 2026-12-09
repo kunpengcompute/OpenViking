@@ -57,6 +57,7 @@ from openviking.integrations.langchain.ov_context.config import OVContextConfig
 from openviking.integrations.langchain.ov_context.errors import (
     ContextBudgetExceeded,
     ContextHistoryBudgetError,
+    ContextReadError,
     IdentityMismatchError,
 )
 from openviking.integrations.langchain.ov_context.identity import OVIdentity, RunIdentity, valid_id
@@ -329,16 +330,12 @@ class OpenVikingContextMiddleware(AgentMiddleware[OVPluginState]):
                 wrote = True
                 await engine.write(context, raw, peer_id, identity=identity.sdk_identity)
             except BaseException as exc:
-                if not wrote and engine.config.retry_attempts > 0:
-                    # No write was attempted, so OV and the checkpoint still
-                    # agree. With retries enabled the host may retry without
-                    # a restore; retry_attempts=0 keeps the legacy behaviour.
-                    try:
-                        exc.ov_state_consistent = True  # type: ignore[attr-defined]
-                    except Exception:
-                        pass
                 engine.invalidate_tokens(context)
                 engine.active.pop(context.session_key, None)
+                if not wrote and engine.config.retry_attempts > 0:
+                    # The message writer has not been called. With retries
+                    # enabled, the host may reuse the saved checkpoint after cleanup.
+                    exc.ov_checkpoint_reusable = True  # type: ignore[attr-defined]
                 raise
             return {"ov_context": context.to_state()}
 
@@ -507,14 +504,25 @@ class OpenVikingContextMiddleware(AgentMiddleware[OVPluginState]):
                 or engine.config.context_failure == "raise"
             ):
                 raise
+            logger.warning(
+                "OV summary check failed; using cached context and marking it for reload "
+                "session_id=%s run_id=%s error_type=%s",
+                context.session_id,
+                context.run_id,
+                type(exc).__name__,
+            )
             context.context_status = "reload_required"
             meta = ContextReadResult(context.archive_id)
         if not context.recall_done:
-            assert engine.context_reader is not None
-            assert context.original_user is not None
+            reader = engine.context_reader
+            if reader is None:
+                raise ContextReadError("Memory recall requires an injected context reader")
+            original_user = context.original_user
+            if not isinstance(original_user, HumanMessage):
+                raise ContextReadError("Current run is missing a valid original user message")
             with engine.observe("memory.recall", context) as sample:
-                recalled = await engine.context_reader.recall(
-                    query_text(context.original_user),
+                recalled = await reader.recall(
+                    query_text(original_user),
                     identity=identity.sdk_identity,
                     session_id=context.session_id,
                 )

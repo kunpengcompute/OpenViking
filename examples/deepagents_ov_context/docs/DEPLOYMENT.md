@@ -307,6 +307,9 @@ OV_READER__RECALL_LIMIT=5
 OV_READER__CONTEXT_TOKEN_BUDGET=256000
 OV_READER__EXPERIENCE_ENABLED=false
 
+OV_CHAT__MAX_INFLIGHT_RECALL_READS=16
+OV_CHAT__MAX_INFLIGHT_CONTEXT_READS=8
+
 OV_COMMIT__TOKEN_BUDGET=256000
 OV_COMMIT__COMMIT_TOKEN_THRESHOLD_RATIO=0.7
 OV_COMMIT__COMPLETED_RUN_THRESHOLD=5
@@ -317,7 +320,13 @@ OV_COMMIT__KEEP_RECENT_COUNT=8
 - `TARGET_URIS=null` 默认检索 user 与当前 Agent 记忆；配置类别配额后按类别解析目录。显式 URI 配置决定实际检索范围。
 - Commit 的四项配置必填；保留数按消息条数计，比例范围为 `(0, 0.7]`。
 - 同步归档等待上限为 300 秒；单次 OV I/O 受 Chat 的等待配置约束。读取、写入及降级状态通过执行事件观测。
-- Session 创建时合并并保存有效配置，每 Run 重建 Agent 时复用该快照。修改 `.env` 后重启 Chat，新建 Session 使用新配置。
+- Session 创建时保存会话级有效配置，每 Run 重建 Agent 时复用该快照。修改会话级配置后重启 Chat，新建 Session 使用新配置。
+
+**Chat 进程级读取并发**
+
+- `OV_CHAT__MAX_INFLIGHT_RECALL_READS` 默认 16，控制 Reader 的记忆检索和正文读取并发；达到上限时，本次召回可能跳过。
+- `OV_CHAT__MAX_INFLIGHT_CONTEXT_READS` 默认 8，控制 Reader 的会话上下文读取并发；达到上限时，读取返回容量异常。
+- 两项均为正整数，单位为同时进行的 OV 请求数。通过 Chat 服务启动环境配置，日常和实验会话共享；新建 Session 的快照只保存会话级配置。修改后重启 Chat，已有会话和新建会话统一使用新上限。可通过 `GET /api/execution-profiles` 返回的 `ov_policy` 核对实际值。
 
 **会话级召回配置**
 

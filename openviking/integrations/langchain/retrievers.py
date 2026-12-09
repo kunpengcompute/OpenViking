@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, PrivateAttr
@@ -25,6 +26,8 @@ from openviking.integrations.langchain.client import (
     iter_result_items,
     stringify,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class OpenVikingRetriever(BaseRetriever):
@@ -134,6 +137,9 @@ class OpenVikingRetriever(BaseRetriever):
             try:
                 content = call_openviking(client, "read", uri=uri)
                 return stringify(content, max_chars=self.max_content_chars)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "OpenViking document content unavailable. Using search summary (%s)",
+                    type(exc).__name__,
+                )
         return stringify(fallback, max_chars=self.max_content_chars)

@@ -235,7 +235,8 @@ class OVMessageWriter(MessageWriterBase):
             if isinstance(message, ToolMessage):
                 while index < group_end:
                     item = snapshot[index]
-                    assert isinstance(item, ToolMessage)
+                    if not isinstance(item, ToolMessage):
+                        raise ValueError("Tool message group contains a non-tool message")
                     if (
                         isinstance(item, BaseMessageChunk)
                         or item.additional_kwargs.get("ov_context_injected")

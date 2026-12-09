@@ -327,23 +327,23 @@ async def test_initial_refresh_retries_before_failing(env: tuple[Any, ...]) -> N
     assert len(reader.exchanges) == 3
 
 
-async def test_pre_write_failure_is_marked_consistent(env: tuple[Any, ...]) -> None:
+async def test_pre_write_failure_marks_checkpoint_reusable(env: tuple[Any, ...]) -> None:
     reader = Reader()
     reader.error = httpx.ConnectError("down")
     mw = make(env, reader, retry_attempts=2)
     with pytest.raises(httpx.ConnectError) as caught:
         await mw.abefore_agent({"messages": list(env[4].messages)}, runtime(env))
-    assert getattr(caught.value, "ov_state_consistent", False) is True
+    assert getattr(caught.value, "ov_checkpoint_reusable", False) is True
     assert not mw._ov_session_engine.active
 
 
-async def test_zero_retries_does_not_mark_consistent(env: tuple[Any, ...]) -> None:
+async def test_zero_retries_does_not_mark_checkpoint_reusable(env: tuple[Any, ...]) -> None:
     reader = Reader()
     reader.error = httpx.ConnectError("down")
     mw = make(env, reader, retry_attempts=0)
     with pytest.raises(httpx.ConnectError) as caught:
         await mw.abefore_agent({"messages": list(env[4].messages)}, runtime(env))
-    assert not getattr(caught.value, "ov_state_consistent", False)
+    assert not getattr(caught.value, "ov_checkpoint_reusable", False)
     assert len(reader.exchanges) == 1
 
 

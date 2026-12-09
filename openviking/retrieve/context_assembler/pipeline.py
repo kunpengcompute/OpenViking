@@ -10,6 +10,8 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import PurePath
+from traceback import extract_tb
 from typing import Any
 
 from openviking.core.namespace import canonical_user_root, canonicalize_uri, classify_uri
@@ -19,7 +21,14 @@ from openviking.retrieve.context_assembler.ranking import rank_candidates
 from openviking.storage.expr import And, Eq, Or, PathScope, RawDSL
 from openviking.utils.token_estimation import text_token_weight
 from openviking_cli._exception_utils import auth_error
-from openviking_cli.exceptions import InvalidArgumentError
+from openviking_cli.exceptions import (
+    DeadlineExceededError,
+    EmbeddingFailedError,
+    InvalidArgumentError,
+    NotFoundError,
+    ResourceExhaustedError,
+    UnavailableError,
+)
 from openviking_cli.retrieve.context import (
     MEMORY_CATEGORIES,
     QUOTA_CATEGORIES,
@@ -28,6 +37,9 @@ from openviking_cli.retrieve.context import (
     RecallPolicy,
 )
 from openviking_cli.retrieve.types import ContextType, MatchedContext
+from openviking_cli.utils import get_logger
+
+logger = get_logger(__name__)
 
 READ_CONCURRENCY = 8
 SEARCH_CONCURRENCY = 8
@@ -38,6 +50,17 @@ class Candidate:
     item: MatchedContext
     category: str
     experience: bool
+
+
+def _exception_diagnostics(exc: Exception) -> str:
+    """Describe the failure without copying backend messages or request data."""
+    source = extract_tb(exc.__traceback__, limit=-1)[0]
+    code = getattr(exc, "code", None) or getattr(exc, "errno", None) or "-"
+    cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else "-"
+    return (
+        f"error={type(exc).__name__}, code={code}, cause={cause}, "
+        f"source={PurePath(source.filename).name}:{source.lineno}"
+    )
 
 
 def _base(uri: str) -> str:
@@ -325,9 +348,27 @@ async def assemble_context(
                     filter=scope,
                     level=level,
                 )
-        except Exception as exc:
-            if auth_error(exc) or isinstance(exc, (InvalidArgumentError, ValueError)):
+        except (NotImplementedError, PermissionError, RecursionError):
+            raise
+        except (
+            asyncio.TimeoutError,
+            OSError,
+            RuntimeError,
+            DeadlineExceededError,
+            EmbeddingFailedError,
+            NotFoundError,
+            ResourceExhaustedError,
+            UnavailableError,
+        ) as exc:
+            # Legacy embedders and vector backends can raise RuntimeError.
+            if auth_error(exc):
                 raise
+            logger.warning(
+                "Context find failed (category=%s, experience=%s, %s); skipping search scope",
+                category,
+                experience,
+                _exception_diagnostics(exc),
+            )
             stats["retrieval_errors"].append(type(exc).__name__)
             return []
         found = []
@@ -416,6 +457,10 @@ async def assemble_context(
         except Exception as exc:
             if auth_error(exc):
                 raise
+            logger.warning(
+                "Context body read failed (%s); trying summary fallback",
+                _exception_diagnostics(exc),
+            )
             stats["read_errors"].append(type(exc).__name__)
             return ""
 

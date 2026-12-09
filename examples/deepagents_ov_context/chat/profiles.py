@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -12,7 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from examples.deepagents_ov_context.chat.config import ChatOVPolicy
 from openviking.integrations.langchain.ov_context.commit import CommitConfig
+from openviking.integrations.langchain.ov_context.errors import ContextReadError
 from openviking.integrations.langchain.ov_context.reader import (
+    AsyncMemoryClient,
     MemoryReaderConfig,
     OVContextReader,
     RecallResult,
@@ -128,6 +132,53 @@ class ExecutionProfile(BaseModel):
         return self.commit.resolve(defaults)
 
 
+class OVReadLimits:
+    """Shared across Chat Runs, with separate capacity for session context."""
+
+    def __init__(self, *, recall: int, context: int) -> None:
+        self.recall_capacity = recall
+        self.context_capacity = context
+        self.recall_slots = asyncio.BoundedSemaphore(recall)
+        self.context_slots = asyncio.BoundedSemaphore(context)
+
+    def policy_values(self) -> dict[str, int]:
+        return {
+            "max_inflight_recall_reads": self.recall_capacity,
+            "max_inflight_context_reads": self.context_capacity,
+        }
+
+
+class OVReadCapacityError(ContextReadError):
+    """A shared read limit is saturated."""
+
+
+@asynccontextmanager
+async def _read_slot(slots: asyncio.BoundedSemaphore, operation: str) -> AsyncIterator[None]:
+    if slots.locked():
+        raise OVReadCapacityError(f"OV {operation} read capacity exhausted")
+    # Acquisition does not yield when a slot is available.
+    async with slots:
+        yield
+
+
+class _LimitedReadClient:
+    def __init__(self, client: AsyncMemoryClient, limits: OVReadLimits) -> None:
+        self.client = client
+        self.limits = limits
+
+    async def find(self, *args, **kwargs):
+        async with _read_slot(self.limits.recall_slots, "recall"):
+            return await self.client.find(*args, **kwargs)
+
+    async def read(self, *args, **kwargs):
+        async with _read_slot(self.limits.recall_slots, "recall"):
+            return await self.client.read(*args, **kwargs)
+
+    async def get_session_context(self, *args, **kwargs):
+        async with _read_slot(self.limits.context_slots, "session context"):
+            return await self.client.get_session_context(*args, **kwargs)
+
+
 class ObservedContextReader(OVContextReader):
     """Persist recall observations through the same Chat Run event stream."""
 
@@ -135,13 +186,17 @@ class ObservedContextReader(OVContextReader):
 
     def __init__(
         self,
-        client: Any,
+        client: AsyncMemoryClient,
         config: MemoryReaderConfig | None = None,
         *,
         scope_policy: ChatOVPolicy | None = None,
+        read_limits: OVReadLimits | None = None,
     ) -> None:
+        if read_limits is not None:
+            client = _LimitedReadClient(client, read_limits)
         super().__init__(client, config)
         self.scope_policy = scope_policy
+        self.read_limits = read_limits
 
     async def recall(
         self, query: str, *, identity: OVIdentity | None = None, session_id: str | None = None
@@ -160,9 +215,12 @@ class ObservedContextReader(OVContextReader):
                 ),
             )
         # A per-call Reader avoids retaining a mutable current-user/Agent scope.
-        result = await OVContextReader(self.client, config).recall(
-            query, identity=identity, session_id=session_id
-        )
+        if self.read_limits is not None and self.read_limits.recall_slots.locked():
+            result = RecallResult(stats={"skipped_reason": "recall_capacity"})
+        else:
+            result = await OVContextReader(self.client, config).recall(
+                query, identity=identity, session_id=session_id
+            )
         self.observer(
             "memory_recall_result",
             query=query,

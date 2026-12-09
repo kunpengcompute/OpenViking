@@ -1,7 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 from __future__ import annotations
 
 import json
 from typing import Any
+from unittest import TestCase
 
 import pytest
 
@@ -96,6 +99,26 @@ def test_retriever_keeps_peer_id_out_of_retrieval():
     retriever.invoke("azure")
 
     assert "peer_id" not in client.find_calls[-1]
+
+
+def test_retriever_logs_content_read_failure_and_uses_summary():
+    class MissingContentClient(InMemoryOpenVikingClient):
+        def read(self, uri: str) -> str:
+            raise FileNotFoundError(uri)
+
+    uri = "viking://resources/runbooks/release.md"
+    summary = "Release notes mention LangChain."
+    client = MissingContentClient({uri: summary})
+    retriever = OpenVikingRetriever(client=client, content_mode="read")
+
+    with TestCase().assertLogs(OpenVikingRetriever.__module__, "WARNING") as captured:
+        docs = retriever.invoke("LangChain")
+
+    assert [doc.page_content for doc in docs] == [summary]
+    message = "\n".join(captured.output)
+    assert "OpenViking document content unavailable. Using search summary" in message
+    assert "FileNotFoundError" in message
+    assert uri not in message
 
 
 def test_create_openviking_tools_exposes_common_viking_primitives():
@@ -1082,6 +1105,25 @@ def test_langgraph_store_round_trip_and_semantic_search():
     assert semantic[0].value["color"] == "azure"
 
     assert store.list_namespaces(prefix=("users",)) == [("users", "ada")]
+
+
+def test_langgraph_store_logs_glob_failure_and_continues():
+    class PartialGlobClient(InMemoryOpenVikingClient):
+        def glob(self, pattern: str, uri: str = "viking://") -> dict[str, Any]:
+            if pattern == "*.json":
+                raise OSError(uri)
+            return super().glob(pattern, uri)
+
+    store = OpenVikingStore(client=PartialGlobClient())
+    store.put(("users", "ada"), "preferences", {"color": "azure"})
+
+    with TestCase().assertLogs(OpenVikingStore.__module__, "WARNING") as captured:
+        namespaces = store.list_namespaces(prefix=("users",))
+
+    assert namespaces == [("users", "ada")]
+    message = "\n".join(captured.output)
+    assert "OpenVikingStore glob failed for pattern *.json (OSError)" in message
+    assert "viking://" not in message
 
 
 def test_langgraph_store_semantic_search_keeps_peer_id_out_of_retrieval():

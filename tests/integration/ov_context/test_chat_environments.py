@@ -1,5 +1,6 @@
 """One Chat API owns daily and isolated experiment runs and their history."""
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,11 +8,14 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
+from examples.deepagents_ov_context.chat.config import load_ov_policy
 from examples.deepagents_ov_context.chat.environments import ChatEnvironment, load_environments
+from examples.deepagents_ov_context.chat.profiles import OVReadCapacityError
+from examples.deepagents_ov_context.chat.server import ActiveRun, create_app
 from examples.deepagents_ov_context.chat.session import SessionStore
 
 from .chat_model_support import NoToolModel
-from .test_chat_api import parse_events
+from .test_chat_api import new_session, parse_events
 
 
 def configure(rt, tmp_path):
@@ -77,6 +81,98 @@ async def test_environment_selection_and_snapshot_roundtrip(chat, tmp_path):
     assert (
         await client.post("/api/sessions", json={"ov_url": "http://unregistered"})
     ).status_code == 422
+
+
+async def test_read_limits_follow_the_chat_process_across_restart(chat, tmp_path, monkeypatch):
+    _, rt = chat
+    configure(rt, tmp_path)
+    fields = ("max_inflight_recall_reads", "max_inflight_context_reads")
+    variables = [f"OV_CHAT__{field.upper()}" for field in fields]
+    for variable in variables:
+        monkeypatch.delenv(variable, raising=False)
+    experiment_env = rt.settings.environments[0].env_file
+    # Replace the values in the example, if present, with experiment overrides.
+    lines = [
+        line
+        for line in experiment_env.read_text().splitlines()
+        if line.partition("=")[0] not in variables
+    ]
+    experiment_env.write_text("\n".join([*lines, *(f"{key}=1" for key in variables)]) + "\n")
+    service_env = tmp_path / "service.env"
+    sid = None
+
+    for recall_limit, context_limit in [(3, 2), (4, 3)]:
+        service_env.write_text(f"{variables[0]}={recall_limit}\n{variables[1]}={context_limit}\n")
+        app = create_app(
+            replace(
+                rt.settings, data_dir=tmp_path / "restarted", ov_policy=load_ov_policy(service_env)
+            )
+        )
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+            ) as client,
+        ):
+            runtime = app.state.runtime
+            for environment_id in ("daily", "experiment"):
+                response = await client.get(
+                    "/api/execution-profiles", params={"environment_id": environment_id}
+                )
+                assert response.status_code == 200
+                policy = response.json()["ov_policy"]
+                assert [policy[field] for field in fields] == [recall_limit, context_limit]
+
+            if sid is None:
+                sid = await new_session(
+                    client, environment_id="experiment", execution={"mode": "ordinary"}
+                )
+            session = runtime.store.get(sid)
+            assert all(
+                field not in session.config_snapshot.execution["ov_policy"] for field in fields
+            )
+            await assert_context_read_capacity(runtime, session, context_limit)
+
+
+async def assert_context_read_capacity(runtime, session, limit):
+    reached_limit = asyncio.Event()
+    release = asyncio.Event()
+    requests = []
+
+    async def respond(request):
+        assert request.url.path.endswith("/context")
+        requests.append(request)
+        if len(requests) == limit:
+            reached_limit.set()
+        await release.wait()
+        return httpx.Response(
+            200, json={"result": {"messages": [], "latest_finished_archive_id": None}}
+        )
+
+    await runtime.ov_http.aclose()
+    runtime.ov_http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    sdk = runtime.sdk(session)
+    await sdk.initialize()
+    _, middleware = runtime.session_graph(session, sdk, ActiveRun())
+    assert middleware is not None
+    reader = middleware._ov_session_engine.context_reader
+    sid = session.session_id
+    identity = session.identity("context-read-test").sdk_identity
+    reads = [
+        asyncio.create_task(reader.exchange_context(sid, identity=identity)) for _ in range(limit)
+    ]
+    try:
+        await asyncio.wait_for(reached_limit.wait(), 2)
+        with pytest.raises(OVReadCapacityError):
+            await asyncio.wait_for(reader.exchange_context(sid, identity=identity), 2)
+        assert len(requests) == limit
+    finally:
+        release.set()
+        try:
+            await asyncio.gather(*reads)
+        finally:
+            await middleware.aclose()
+            await sdk.close()
 
 
 async def test_session_binding_cannot_silently_move_and_metadata_is_immutable(chat, tmp_path):
@@ -200,8 +296,6 @@ async def test_imported_history_is_read_only(chat):
 
 
 async def test_daily_and_experiment_runs_do_not_cross_sdk_destinations(chat, tmp_path):
-    import asyncio
-
     from tests.ov_context_support.fixtures import NativeServer
 
     client, rt = chat
