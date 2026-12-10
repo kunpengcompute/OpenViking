@@ -400,7 +400,8 @@ extraction mode and the plugin's `ov_find_evidence` calls. Set it in `ov.conf`:
 ```json
 {
   "memory": {
-    "deterministic_extract_enabled": true
+    "deterministic_extract_enabled": true,
+    "evidence_graph_write_enabled": true
   }
 }
 ```
@@ -411,11 +412,18 @@ value from `/health` whenever `ov_find_evidence` runs; it also respects the serv
 When the value is false or absent (older servers), the tool does not call
 `find_evidence` and directs the agent to `memory_recall`.
 
+`evidence_graph_write_enabled` enables graph creation when sessions are archived.
+Enable it before archiving sessions intended for graph retrieval; the query flag
+requires existing graph data and does not enable graph writes by itself.
+
 Use `ov_find_evidence` with `query` and an optional `limit` (1–50, default 12).
-It uses `coverage` with memory and event channels, and returns original messages,
-source IDs, speakers, dates, facts, and diagnostics. Only archived messages are
-searchable. `limit` counts messages, not tokens. Current support requires
-`peer_role: "none"`; peer-scoped configurations should continue to use
+It uses `coverage` with `use_semantic`, `use_memories`, `use_events`, and `use_graph`
+all set to `true` by default, and returns original messages, source IDs, speakers,
+dates, facts, and diagnostics. Semantic retrieval requires an embedding service
+and indexed message vectors. Graph participation follows the server's query-intent
+and candidate rules; enabling it does not guarantee graph hits for every query.
+Only archived messages are searchable. `limit` counts messages, not tokens.
+Current support requires `peer_role: "none"`; peer-scoped configurations should continue to use
 `memory_recall`. Existing automatic recall and capture behavior is unchanged.
 
 The tool is included in the default tool set. If `enabledTools` is customized,

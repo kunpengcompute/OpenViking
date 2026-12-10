@@ -445,8 +445,10 @@ export class OpenVikingClient {
         query,
         strategy: "coverage",
         top_k: topK,
+        use_semantic: true,
         use_memories: true,
         use_events: true,
+        use_graph: true,
       }),
     }, undefined, actorPeerId);
   }

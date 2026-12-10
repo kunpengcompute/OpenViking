@@ -25,7 +25,10 @@ function response(result: unknown) {
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-it("uses the server switch and preserves multiple source messages from the same session", async () => {
+it.each([
+  { limit: undefined, expectedLimit: 12 },
+  { limit: 6, expectedLimit: 6 },
+])("enables all evidence channels with limit $expectedLimit and preserves source messages", async ({ limit, expectedLimit }) => {
   const requests: Array<{ url: string; init: RequestInit }> = [];
   transport = async (url: string, init: RequestInit) => {
     requests.push({ url, init });
@@ -39,9 +42,17 @@ it("uses the server switch and preserves multiple source messages from the same 
     } });
   };
   const tool = api({ baseUrl: "http://localhost:1933", apiKey: "test", accountId: "a", userId: "alice" });
-  const result = await tool.execute("call-1", { query: "  When did I move?  ", limit: 6 });
+  const result = await tool.execute("call-1", { query: "  When did I move?  ", limit });
   expect(requests.map(r => r.url)).toEqual(["http://localhost:1933/health", "http://localhost:1933/api/v1/search/find_evidence"]);
-  expect(JSON.parse(String(requests[1]!.init.body))).toMatchObject({ query: "When did I move?", strategy: "coverage", top_k: 6, use_memories: true, use_events: true });
+  expect(JSON.parse(String(requests[1]!.init.body))).toMatchObject({
+    query: "When did I move?",
+    strategy: "coverage",
+    top_k: expectedLimit,
+    use_semantic: true,
+    use_memories: true,
+    use_events: true,
+    use_graph: true,
+  });
   expect(JSON.parse(String(requests[1]!.init.body))).not.toHaveProperty("target_uri");
   expect(new Headers(requests[1]!.init.headers).get("X-OpenViking-User")).toBe("alice");
   expect(new Headers(requests[1]!.init.headers).get("X-API-Key")).toBe("test");
