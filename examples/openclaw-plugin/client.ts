@@ -26,6 +26,22 @@ export type FindResult = {
   total?: number;
 };
 
+export type EvidenceResult = {
+  n_evidence: number;
+  evidence: Array<{
+    episode: string;
+    turn: number;
+    source_id?: string;
+    uri: string;
+    speaker: string;
+    role?: string;
+    date?: string;
+    text: string;
+  }>;
+  facts?: Array<Record<string, unknown>>;
+  diagnostics?: Record<string, unknown>;
+};
+
 export type SearchContextEntry = {
   uri: string;
   category?: string;
@@ -415,6 +431,24 @@ export class OpenVikingClient {
       requestTimeoutMs,
       actorPeerId ?? this.resolveDefaultActorPeerHeader(),
     );
+  }
+
+  async findEvidence(query: string, topK = 12, actorPeerId?: string): Promise<EvidenceResult | null> {
+    const health = await this.request<{ deterministic_extract_enabled?: boolean }>(
+      "/health", {}, undefined, actorPeerId,
+    );
+    // Older servers do not advertise the effective extraction mode.
+    if (health.deterministic_extract_enabled !== true) return null;
+    return this.request<EvidenceResult>("/api/v1/search/find_evidence", {
+      method: "POST",
+      body: JSON.stringify({
+        query,
+        strategy: "coverage",
+        top_k: topK,
+        use_memories: true,
+        use_events: true,
+      }),
+    }, undefined, actorPeerId);
   }
 
   async createSession(

@@ -1,0 +1,84 @@
+import { afterEach, expect, it, vi } from "vitest";
+import type { HttpTransport } from "../../adapters/http-transport.js";
+import contextEnginePlugin from "../../index.js";
+
+let transport: HttpTransport;
+
+function api(config: Record<string, unknown> = {}) {
+  const tools = new Map<string, any>();
+  contextEnginePlugin.register({
+    pluginConfig: config,
+    openVikingTransport: (url: string, init: RequestInit) => transport(url, init),
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    registerTool(factory: any, options: { name: string }) { tools.set(options.name, factory); },
+    registerCommand() {}, registerService() {}, registerContextEngine() {},
+    registerGatewayMethod() {}, on() {},
+  } as any);
+  const factory = tools.get("ov_find_evidence");
+  expect(factory).toBeTypeOf("function");
+  return factory({ sessionId: "session-1", senderId: "alice" });
+}
+
+function response(result: unknown) {
+  return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+}
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+it("uses the server switch and preserves multiple source messages from the same session", async () => {
+  const requests: Array<{ url: string; init: RequestInit }> = [];
+  transport = async (url: string, init: RequestInit) => {
+    requests.push({ url, init });
+    if (url.endsWith("/health")) return response({ status: "ok", deterministic_extract_enabled: true });
+    return response({ status: "ok", result: {
+      n_evidence: 2,
+      evidence: [
+        { episode: "s1", turn: 1, source_id: "m1", uri: "viking://user/alice/sessions/s1", speaker: "alice", date: "2023-05-08", text: "I moved yesterday." },
+        { episode: "s1", turn: 2, source_id: "m2", uri: "viking://user/alice/sessions/s1", speaker: "assistant", date: "2023-05-08", text: "Where did you move?" },
+      ], facts: [], diagnostics: { selected_ids: ["s1:1", "s1:2"] },
+    } });
+  };
+  const tool = api({ baseUrl: "http://localhost:1933", apiKey: "test", accountId: "a", userId: "alice" });
+  const result = await tool.execute("call-1", { query: "  When did I move?  ", limit: 6 });
+  expect(requests.map(r => r.url)).toEqual(["http://localhost:1933/health", "http://localhost:1933/api/v1/search/find_evidence"]);
+  expect(JSON.parse(String(requests[1]!.init.body))).toMatchObject({ query: "When did I move?", strategy: "coverage", top_k: 6, use_memories: true, use_events: true });
+  expect(JSON.parse(String(requests[1]!.init.body))).not.toHaveProperty("target_uri");
+  expect(new Headers(requests[1]!.init.headers).get("X-OpenViking-User")).toBe("alice");
+  expect(new Headers(requests[1]!.init.headers).get("X-API-Key")).toBe("test");
+  expect(result.content[0].text).toContain("I moved yesterday.");
+  expect(result.content[0].text).toContain("Where did you move?");
+  expect(result.content[0].text).toContain("m1");
+  expect(result.content[0].text).toContain("2023-05-08");
+  expect(result.details.evidence).toHaveLength(2);
+  expect(result.details.diagnostics.selected_ids).toEqual(["s1:1", "s1:2"]);
+});
+
+it.each([false, undefined])("does not call evidence when the server switch is %s", async enabled => {
+  const urls: string[] = [];
+  transport = async (url: string) => { urls.push(url); return response({ status: "ok", deterministic_extract_enabled: enabled }); };
+  const result = await api().execute("call", { query: "my past activities" });
+  expect(urls).toHaveLength(1);
+  expect(urls[0]).toMatch(/\/health$/);
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toContain("memory_recall");
+});
+
+it.each(["sender", "assistant"])("does not widen %s peer scope to user-wide evidence", async peer_role => {
+  const fetch = vi.fn(); transport = fetch;
+  const result = await api({ peer_role }).execute("call", { query: "my past activities" });
+  expect(result.isError).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("propagates server errors rather than reporting no evidence", async () => {
+  transport = async (url: string) => url.endsWith("/health")
+    ? response({ status: "ok", deterministic_extract_enabled: true })
+    : new Response(JSON.stringify({ status: "error", error: { code: "FORBIDDEN", message: "denied" } }), { status: 403 });
+  await expect(api().execute("call", { query: "past activities" })).rejects.toThrow("FORBIDDEN");
+});
+
+it("rejects invalid limits before making any request", async () => {
+  const fetch = vi.fn(); transport = fetch;
+  await expect(api().execute("call", { query: "past activities", limit: 0 })).rejects.toThrow(/limit/i);
+  expect(fetch).not.toHaveBeenCalled();
+});
