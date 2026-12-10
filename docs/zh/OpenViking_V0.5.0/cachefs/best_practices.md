@@ -10,7 +10,7 @@ Agent 记忆系统会反复读取小文件、摘要和目录。缓存层把这�
 - **目录和搜索加速**：复用原始目录列表缓存，并缓存 stat、tree、glob、grep 的参数化查询结果；开启 `cached_traversal` 后，遍历还可以复用目录和文件缓存。
 - **写后更新**：经过 OpenViking 的写入、删除和移动会更新或失效相关缓存，后端仍是真实数据来源。
 - **减少重复回源**：同一进程内，多个请求同时读取同一个未缓存对象时，会尝试合并回源请求。
-- **可替换缓存系统**：Redis 为内置 Provider，也可以通过 DynamicProvider 接入其他缓存系统。
+- **可替换缓存系统**：Redis 为内置 Provider，也可以通过 [DynamicProvider](feature_introduction.md#dynamicprovider) 接入其他缓存系统。
 
 当前使用边界：同一个缓存 namespace 只由一个 OpenViking/RAGFS 进程写入，所有文件变更都经过 OpenViking，不要绕过它直接修改本地数据文件或 MinIO 对象。分布式路径锁不能解除这一限制。
 
@@ -32,6 +32,8 @@ Locust -> OpenViking -> 文件系统缓存 -> Redis（缓存数据）
 
 安装 Docker 后，在独立测试环境执行。以下密码和镜像版本应按实际环境设置，示例只允许本机连接 Redis。
 
+执行者需具有连接 Docker daemon 和运行容器的权限。先执行 `docker info > /dev/null`；若提示无法连接或权限不足，先由环境管理员确认 Docker 服务及账号权限，再执行下述命令。
+
 ```bash
 export REDIS_PASSWORD='<Redis测试密码>'
 export REDIS_DATA_DIR="$HOME/ov-cache-redis"
@@ -41,6 +43,12 @@ docker run -d --name ov-cache-redis -p 127.0.0.1:6379:6379 \
   -v "$REDIS_DATA_DIR:/data" -e REDIS_PASSWORD \
   redis:7.2-alpine \
   sh -c 'exec redis-server --requirepass "$REDIS_PASSWORD"'
+```
+
+确认容器已启动且 Redis 可用，以下命令应返回 `PONG`；若失败，先执行 `docker logs ov-cache-redis` 排查，不继续启动依赖它的服务：
+
+```bash
+docker exec ov-cache-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping'
 ```
 
 已有同名容器或端口被占用时，换用本轮独立名称和端口。也可以使用已有 Redis；如果部署在其他机器上，需要调整 Redis 监听地址、网络访问和后文的连接地址。
@@ -77,7 +85,7 @@ python -c 'import maturin, llama_cpp, prometheus_client; print("依赖导入成�
 openviking-server init
 ```
 
-确认打印的 HEAD 与上述基线 commit 一致。按初始化提示完成模型等基础配置，保存基线 commit、补丁文件及其 SHA-256；两组测试使用相同补丁和构建。源码安装会重新编译 Rust binding，默认包含 S3 和 CacheFS 所需的 `s3`、`ragfs/cache` 特性；`OV_REQUIRE_RAGFS_BUILD=1` 要求 binding 构建成功，不能只替换 Python 文件而保留旧 binding，也不要设置 `OV_SKIP_RAGFS_BUILD=1`。应用补丁不会自动修改配置，仍需按第 3 节启用缓存。
+确认打印的 HEAD 与上述基线 commit 一致。按初始化提示完成模型等基础配置，保存基线 commit、补丁文件及其 SHA-256；两组测试使用相同补丁和构建。源码安装会重新编译 Rust binding，默认包含 S3 和 CacheFS 所需的 `s3`、`ragfs/cache` 特性；`OV_REQUIRE_RAGFS_BUILD=1` 要求 binding 构建成功，不能只替换 Python 文件而保留旧 binding，也不要设置 `OV_SKIP_RAGFS_BUILD=1`。应用补丁不会自动修改配置，仍需按[“如何配置”](#如何配置)启用缓存。
 
 `[local-embed]` 安装本地 embedding 所需的 `llama-cpp-python`；仅安装 editable 主包不会带上此依赖。`prometheus_client` 用于配套指标探针及缓存验收，须安装在运行探针的同一 venv 中。上述导入检查通过后，再准备模型文件；不要把安装完成当作模型已就绪。
 
@@ -126,7 +134,7 @@ print("MinIO bucket ready:", bucket)
 PY
 ```
 
-容器名或端口已被占用时使用独立名称和端口，并同步调整第 3 节的 endpoint。MinIO 管理界面地址为 `http://127.0.0.1:9001`；正式文件数据后续通过 OpenViking API 写入，避免直接修改对象导致缓存失效机制被绕过。
+容器名或端口已被占用时使用独立名称和端口，并同步调整[“如何配置”](#如何配置)的 endpoint。MinIO 管理界面地址为 `http://127.0.0.1:9001`；正式文件数据后续通过 OpenViking API 写入，避免直接修改对象导致缓存失效机制被绕过。
 
 ### 预置本地 embedding 模型
 
@@ -157,13 +165,13 @@ finally:
 PY
 ```
 
-无法联网时，在可联网机器下载同一文件，校验传输前后的 SHA-256 后复制到上述路径，并确认服务用户可读。文件已存在时实现会跳过下载；文件损坏或模型加载失败时，应重新获取并通过上面的实际 embedding 检查。第 3 节的 `model_path` 填写此文件的绝对路径，JSON 中不能写 `$HOME` 或 `$EMBEDDING_MODEL_FILE`。
+无法联网时，在可联网机器下载同一文件，校验传输前后的 SHA-256 后复制到上述路径，并确认服务用户可读。文件已存在时实现会跳过下载；文件损坏或模型加载失败时，应重新获取并通过上面的实际 embedding 检查。[“如何配置”](#如何配置)的 `model_path` 填写此文件的绝对路径，JSON 中不能写 `$HOME` 或 `$EMBEDDING_MODEL_FILE`。
 
 已有可用远程 embedding 服务时，可以保留其显式 provider、模型、地址、凭据和维度配置，跳过本地模型预置。两组必须使用相同的 embedding 配置。批量写入仍可能触发摘要和向量处理，VLM 服务也需按初始化提示配置并确认可用。
 
 ## 如何配置
 
-在生成的 `~/.openviking/ov.conf` 中合并下面的配置，保留已有 VLM 配置。示例显式使用第 2.4 节的本地 embedding；使用远程 embedding 时保留自己的完整配置。将 `<...>` 替换为实际值，JSON 不会自动展开 shell 环境变量。`workspace` 填写上一步创建的本地数据目录的绝对路径，避免更换启动目录后读到另一份数据。
+在生成的 `~/.openviking/ov.conf` 中合并下面的配置，保留已有 VLM 配置。示例显式使用[“预置本地 embedding 模型”](#预置本地-embedding-模型)的本地 embedding；使用远程 embedding 时保留自己的完整配置。将 `<...>` 替换为实际值，JSON 不会自动展开 shell 环境变量。`workspace` 填写上一步创建的本地数据目录的绝对路径，避免更换启动目录后读到另一份数据。
 
 ```json
 {
@@ -173,7 +181,7 @@ PY
       "provider": "local",
       "model": "bge-small-zh-v1.5-f16",
       "dimension": 512,
-      "model_path": "<第2.4节GGUF模型文件的绝对路径>"
+      "model_path": "<预置的GGUF模型文件的绝对路径>"
     }
   },
   "server": {
@@ -225,7 +233,7 @@ PY
 
 这两个 `backend` 配置含义不同：前者选择文件存储，后者控制是否启用缓存。缓存开关不改变事实数据源，原始文件保存在选定的 LocalFS 或 MinIO 中。
 
-若使用第 2.3 节的 MinIO，将上面配置中的 `storage.agfs.backend` 改为 `s3`，并增加以下 `s3` 配置；保留已有 `cachefs`、`queuefs`、`pathlock` 及模型配置：
+若使用[“本地部署 MinIO（选择 S3 后端时）”](#本地部署-minio选择-s3-后端时)的 MinIO，将上面配置中的 `storage.agfs.backend` 改为 `s3`，并增加以下 `s3` 配置；保留已有 `cachefs`、`queuefs`、`pathlock` 及模型配置：
 
 ```json
 {
@@ -277,7 +285,7 @@ result = api(host, key, "POST", "/api/v1/content/batch-write", body={
 
 v0.5.0 的 `BatchWriteRequest` 禁止额外字段，仅接受 `root_uri`、`operations`、`wait`、`timeout` 和 `telemetry`。移除旧脚本中的 `defer_processing`，也不要加入 `skip_conflicts`，否则会返回 HTTP 400 `INVALID_ARGUMENT`。`operations` 中每项使用 `uri`、`mode` 及 `content` / `content_base64` 二选一；数据填充保持 `mode="upsert"`。
 
-`wait=False` 在文件写入及后台处理入队后返回，不等待语义和向量处理完成；它不禁用模型调用，也不等同于跳过处理。仅删除 `defer_processing` 而保留 `wait=True` 会同步等待后台刷新，模型不可用时仍可能超时。应先完成第 2 节的依赖、模型和服务检查，再用独立 URI 运行小数据集的 manifest、fill 和 verify，确认无 HTTP 400、写入结果完整且内容校验通过，再填充正式数据集。
+`wait=False` 在文件写入及后台处理入队后返回，不等待语义和向量处理完成；它不禁用模型调用，也不等同于跳过处理。仅删除 `defer_processing` 而保留 `wait=True` 会同步等待后台刷新，模型不可用时仍可能超时。应先完成[“部署示例”](#部署示例)的依赖、模型和服务检查，再用独立 URI 运行小数据集的 manifest、fill 和 verify，确认无 HTTP 400、写入结果完整且内容校验通过，再填充正式数据集。
 
 后续命令都在运行 OpenViking 的本机 venv 内执行：
 
@@ -296,7 +304,7 @@ python "$BENCH_SCRIPTS/dataset.py" verify --root-uri "$DATASET_ROOT_URI" --host 
 
 正式数据集为 **10 万个 1 KiB 文件，分布在 25 个目录，每目录 4000 个数据文件**。脚本通过 OpenViking API 填充并校验，由选定的 LocalFS 或 MinIO 保存；不要手工向数据目录或 bucket 写文件。第一次使用时可先把三个命令都改成 `--files 100 --per-dir 100`，用独立根 URI 跑通，再准备正式数据集。
 
-`fill` 返回和 `verify` 通过只证明文件写入及所查内容正确，不代表后台语义/向量任务完成。进入第 4.2 节前，检查后台队列及服务日志，确认处理完成、没有模型错误或失败任务；避免把数据准备阶段的后台负载混入缓存性能窗口。修改模型配置后重启服务，并重新确认就绪。
+`fill` 返回和 `verify` 通过只证明文件写入及所查内容正确，不代表后台语义/向量任务完成。进入[“先测 cache off，再测 cache on”](#先测-cache-off再测-cache-on)前，检查后台队列及服务日志，确认处理完成、没有模型错误或失败任务；避免把数据准备阶段的后台负载混入缓存性能窗口。修改模型配置后重启服务，并重新确认就绪。
 
 ### 先测 cache off，再测 cache on
 
@@ -320,6 +328,10 @@ locust -f "$BENCH_SCRIPTS/locust_cache.py" --headless \
   -u "$LOCUST_USERS" -r "$LOCUST_USERS" -t 300s --host "$OV_HOST" \
   --csv "$BENCH_ROOT/results/${CACHE_MODE}_${WORKLOAD}_u${LOCUST_USERS}"
 ```
+
+`TARGET_QPS` 为非负目标总请求速率：`0` 表示不主动限速；大于 0 时，脚本按 `LOCUST_USERS / TARGET_QPS` 设置每用户 pacing 间隔，实际吞吐仍受请求耗时影响。两组使用相同值，且 `LOCUST_USERS` 应与 `-u` 一致。
+
+`VERIFY_EVERY` 为非负整数，仅控制 `content_read` 的正文长度及 SHA-256 抽样校验：从第 0 个请求起，每隔该数量校验一次；`0` 关闭这项正文校验。HTTP 状态和基本响应检查仍执行，其他 workload 使用各自的结果检查。正式窗口保持同值；较密的校验会增加客户端开销，预热使用 `1000`、正式窗口使用 `100` 的结果不混合统计。
 
 将 `WORKLOAD` 换成表中的其他项目，将 `LOCUST_USERS` 分别设为 **1、8、32**，每次重新执行整个命令块。这样得到 cache off 的 15 组结果。`CACHE_MODE` 只控制结果文件名，实际开关必须修改 `ov.conf`。
 
