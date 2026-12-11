@@ -1,5 +1,6 @@
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
+  # Explicit HTTPS port avoids the runner rewrite to an unavailable internal mirror.
+  - repo: https://github.com:443/astral-sh/ruff-pre-commit
     rev: v0.14.14
     hooks:
       - id: ruff

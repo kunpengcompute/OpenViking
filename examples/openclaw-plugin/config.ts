@@ -186,6 +186,7 @@ export const OPENVIKING_DEFAULT_ENABLED_TOOL_NAMES = [
   "memory_forget",
   "ov_archive_search",
   "ov_archive_expand",
+  "ov_find_evidence",
   "openviking_tool_result_read",
   "openviking_tool_result_search",
   "openviking_tool_result_list",
@@ -202,7 +203,7 @@ export const OPENVIKING_TOOL_GROUPS: Record<string, readonly OpenVikingToolName[
   resource_query: ["ov_search", "ov_read", "ov_multi_read", "ov_list"],
   import: ["add_resource", "add_skill"],
   recall_trace: ["ov_recall_trace"],
-  archive: ["ov_archive_search", "ov_archive_expand"],
+  archive: ["ov_archive_search", "ov_archive_expand", "ov_find_evidence"],
   tool_result: [
     "openviking_tool_result_read",
     "openviking_tool_result_search",

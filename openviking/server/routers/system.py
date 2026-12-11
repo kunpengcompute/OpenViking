@@ -99,6 +99,13 @@ async def health_check(request: Request):
     except Exception as e:
         logger.error(f"Failed to get health check: {e}")
 
+    try:
+        from openviking.session.compressor_v3 import _deterministic_extract_enabled
+
+        result["deterministic_extract_enabled"] = _deterministic_extract_enabled()
+    except Exception as exc:
+        logger.warning("Failed to resolve extraction mode: %s", exc)
+
     return result
 
 

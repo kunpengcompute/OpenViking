@@ -41,6 +41,7 @@ Once installed, the plugin provides these agent tools:
 | `memory_forget` | Delete memories by URI or query |
 | `ov_archive_search` | Search across archives by keyword |
 | `ov_archive_expand` | Expand an archive back to raw messages |
+| `ov_find_evidence` | Retrieve source-backed conversation facts and events when server deterministic extraction is enabled |
 | `ov_recall_trace` | Inspect why recall/search returned or injected specific results |
 | `add_resource` | Import documents, URLs, or Git repos when explicitly enabled |
 | `add_skill` | Import OpenViking skills |
@@ -390,3 +391,41 @@ The server digest takes precedence over raw rendered context, and `no_relevant`
 suppresses injection. The default remains `off`; no local compressor is launched.
 
 The plugin config equivalent is `recallCompress: "server"`.
+
+### Deterministic extraction and conversation evidence
+
+The server's `memory.deterministic_extract_enabled` is the single switch for
+extraction mode and the plugin's `ov_find_evidence` calls. Set it in `ov.conf`:
+
+```json
+{
+  "memory": {
+    "deterministic_extract_enabled": true,
+    "evidence_graph_write_enabled": true
+  }
+}
+```
+
+Restart the server after changing its configuration. The plugin reads the effective
+value from `/health` whenever `ov_find_evidence` runs; it also respects the server's
+`OV_DETERMINISTIC_EXTRACT` fallback when the configuration field is unset.
+When the value is false or absent (older servers), the tool does not call
+`find_evidence` and directs the agent to `memory_recall`.
+
+`evidence_graph_write_enabled` enables graph creation when sessions are archived.
+Enable it before archiving sessions intended for graph retrieval; the query flag
+requires existing graph data and does not enable graph writes by itself.
+
+Use `ov_find_evidence` with `query` and an optional `limit` (1–50, default 50).
+It uses `coverage` with `use_semantic`, `use_memories`, `use_events`, and `use_graph`
+all set to `true` by default, and returns original messages, source IDs, speakers,
+dates, facts, and diagnostics. Semantic retrieval requires an embedding service
+and indexed message vectors. Graph participation follows the server's query-intent
+and candidate rules; enabling it does not guarantee graph hits for every query.
+Only archived messages are searchable. `limit` counts messages, not tokens.
+Current support requires `peer_role: "none"`; peer-scoped configurations should continue to use
+`memory_recall`. Existing automatic recall and capture behavior is unchanged.
+
+The tool is included in the default tool set. If `enabledTools` is customized,
+add `ov_find_evidence` to that list; `disabledTools` can hide it as usual.
+Both server and plugin must be updated for this integration.

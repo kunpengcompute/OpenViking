@@ -22,6 +22,7 @@ import { registerOpenVikingArchiveTools } from "./plugin/openviking-archive-tool
 import { createOpenVikingImportRuntime } from "./plugin/openviking-import-runtime.js";
 import { registerOpenVikingImportTools } from "./plugin/openviking-import-tools.js";
 import { registerOpenVikingLifecycleHooks } from "./plugin/openviking-lifecycle-hooks.js";
+import { registerOpenVikingEvidenceTools } from "./plugin/openviking-evidence-tools.js";
 import { registerOpenVikingMemoryRecallTools } from "./plugin/openviking-memory-recall-tools.js";
 import { registerOpenVikingMemoryTools } from "./plugin/openviking-memory-tools.js";
 import { registerOpenVikingQueryTools } from "./plugin/openviking-query-tools.js";
@@ -277,6 +278,14 @@ const contextEnginePlugin = {
       multiReadOpenVikingContent,
       listOpenVikingDirectory,
       resolvePluginSessionRouting,
+      isBypassedSession,
+      makeBypassedToolResult,
+    });
+
+    registerOpenVikingEvidenceTools({
+      registerTool: registerOpenVikingTool,
+      getClient,
+      peerRole: cfg.peer_role,
       isBypassedSession,
       makeBypassedToolResult,
     });

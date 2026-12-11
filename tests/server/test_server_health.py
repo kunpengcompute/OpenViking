@@ -399,3 +399,17 @@ async def test_initialize_runtime_state_loads_api_key_manager(monkeypatch):
     assert service._initialized is True
     assert app.state.api_key_manager is not None
     assert app.state.api_key_manager.loaded is True
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_health_reports_effective_deterministic_extraction(monkeypatch, enabled):
+    from openviking.session import compressor_v3
+
+    monkeypatch.setattr(compressor_v3, "_deterministic_extract_enabled", lambda: enabled)
+    app = create_app(config=ServerConfig(auth_mode="trusted"), service=SimpleNamespace())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+    assert response.status_code == 200
+    assert response.json()["deterministic_extract_enabled"] is enabled
