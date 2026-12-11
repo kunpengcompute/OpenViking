@@ -416,7 +416,7 @@ When the value is false or absent (older servers), the tool does not call
 Enable it before archiving sessions intended for graph retrieval; the query flag
 requires existing graph data and does not enable graph writes by itself.
 
-Use `ov_find_evidence` with `query` and an optional `limit` (1–50, default 12).
+Use `ov_find_evidence` with `query` and an optional `limit` (1–50, default 50).
 It uses `coverage` with `use_semantic`, `use_memories`, `use_events`, and `use_graph`
 all set to `true` by default, and returns original messages, source IDs, speakers,
 dates, facts, and diagnostics. Semantic retrieval requires an embedding service

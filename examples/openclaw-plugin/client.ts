@@ -433,7 +433,7 @@ export class OpenVikingClient {
     );
   }
 
-  async findEvidence(query: string, topK = 12, actorPeerId?: string): Promise<EvidenceResult | null> {
+  async findEvidence(query: string, topK = 50, actorPeerId?: string): Promise<EvidenceResult | null> {
     const health = await this.request<{ deterministic_extract_enabled?: boolean }>(
       "/health", {}, undefined, actorPeerId,
     );

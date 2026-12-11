@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { HttpTransport } from "../../adapters/http-transport.js";
 import contextEnginePlugin from "../../index.js";
+import { OpenVikingClient } from "../../client.js";
 
 let transport: HttpTransport;
 
@@ -26,7 +27,7 @@ function response(result: unknown) {
 afterEach(() => { vi.restoreAllMocks(); });
 
 it.each([
-  { limit: undefined, expectedLimit: 12 },
+  { limit: undefined, expectedLimit: 50 },
   { limit: 6, expectedLimit: 6 },
 ])("enables all evidence channels with limit $expectedLimit and preserves source messages", async ({ limit, expectedLimit }) => {
   const requests: Array<{ url: string; init: RequestInit }> = [];
@@ -92,4 +93,18 @@ it("rejects invalid limits before making any request", async () => {
   const fetch = vi.fn(); transport = fetch;
   await expect(api().execute("call", { query: "past activities", limit: 0 })).rejects.toThrow(/limit/i);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("defaults direct evidence client requests to 50 source messages", async () => {
+  const requests: Array<{ url: string; init: RequestInit }> = [];
+  const transport: HttpTransport = async (url, init) => {
+    requests.push({ url, init });
+    return url.endsWith("/health")
+      ? response({ status: "ok", deterministic_extract_enabled: true })
+      : response({ status: "ok", result: { evidence: [], facts: [] } });
+  };
+  const client = new OpenVikingClient("http://localhost:1933", "", "agent", 5000,
+    undefined, undefined, undefined, { transport });
+  await client.findEvidence("past activities");
+  expect(JSON.parse(String(requests[1]!.init.body))).toMatchObject({ top_k: 50 });
 });
