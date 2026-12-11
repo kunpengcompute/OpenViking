@@ -132,6 +132,12 @@ stages:
             uses: setup-python
             with:
               python-version: "3.14"
+          - name: Disable unavailable internal GitHub mirror
+            run: |
+              # Download public hooks directly instead of using the runner's internal mirror.
+              git config --global --unset-all \
+                url.http://git-cdn-service.git-cdn.svc.cluster.local:8000/.insteadOf \
+                || test "$?" -eq 5
           - name: Run pre-commit
             uses: openlibing/pre-commit-action@v1.0.0
 
