@@ -417,9 +417,13 @@ Enable it before archiving sessions intended for graph retrieval; the query flag
 requires existing graph data and does not enable graph writes by itself.
 
 Use `ov_find_evidence` with `query` and an optional `limit` (1–50, default 50).
+`question` is accepted as a compatibility alias; `query` takes precedence when both are provided.
 It uses `coverage` with `use_semantic`, `use_memories`, `use_events`, and `use_graph`
 all set to `true` by default, and returns original messages, source IDs, speakers,
-dates, facts, and diagnostics. Semantic retrieval requires an embedding service
+dates, and facts in `content` only. The tool omits session URIs, retrieval fields
+(`keys`, `ents`), diagnostics, and duplicate `details`. Facts retain their source
+links but omit internal fact IDs, null values, and speaker, role, or recording time
+metadata already present on the linked message. Semantic retrieval requires an embedding service
 and indexed message vectors. Graph participation follows the server's query-intent
 and candidate rules; enabling it does not guarantee graph hits for every query.
 Only archived messages are searchable. `limit` counts messages, not tokens.
