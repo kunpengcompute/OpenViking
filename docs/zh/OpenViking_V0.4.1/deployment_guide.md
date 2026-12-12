@@ -19,21 +19,32 @@
 | 内存 | 最近 15 分钟的平均用量达到容器内存上限的 80%（起配约 1.6 GiB），或容器因内存不足被终止 | 由 2 GiB 增至 4 GiB |
 | 持久化存储 | `/data` 所在存储的用量达到分配容量的 70%（起配约 14 GiB） | 由 20 GiB 增至 40 GiB 本地 SSD 空间 |
 
-安装宿主机依赖并启用 Docker：
+构建镜像需要 BuildKit 和 Buildx 插件，建议使用 Docker Engine 23.0 及以上版本。已有 Docker 环境请执行 `docker version` 核对客户端和服务端版本，避免重复安装容器引擎。
+
+在 openEuler 24.03 LTS SP3（aarch64）上首次安装 Docker 时，使用 `moby` 包安装客户端和服务端。若找不到该包，请检查是否已启用 `everything` 和 `update` 软件仓库。
 
 ```bash
-sudo dnf install -y docker git python3 curl ca-certificates
+dnf info moby.aarch64
+sudo dnf install -y moby git python3 curl ca-certificates
 sudo systemctl enable --now docker
 sudo groupadd -f docker
 sudo usermod -aG docker "$USER"
 ```
 
-退出当前登录会话并重新登录，使用当前用户执行以下检查：
+重新登录使用户组设置生效。执行 `docker buildx version` 检查插件。若未安装，请从 [Buildx v0.17.1 发布页](https://github.com/docker/buildx/releases/tag/v0.17.1) 下载 `buildx-v0.17.1.linux-arm64` 和 `checksums.txt`，使用构建镜像的账号在下载目录中执行以下命令。
+
+```bash
+grep -E ' [* ]buildx-v0[.]17[.]1[.]linux-arm64$' checksums.txt | sha256sum -c - &&
+  install -Dm755 buildx-v0.17.1.linux-arm64 "${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins/docker-buildx"
+```
+
+使用当前用户执行以下检查：
 
 ```bash
 systemctl is-active docker
 id -nG
 docker info --format 'Server={{.ServerVersion}} Arch={{.Architecture}} OS={{.OSType}}'
+docker buildx version
 docker run --rm openeuler/openeuler:24.03-lts-sp3 uname -m
 ```
 
@@ -42,7 +53,8 @@ docker run --rm openeuler/openeuler:24.03-lts-sp3 uname -m
 1. `systemctl` 输出 `active`，表示 Docker 服务运行正常。
 2. `id -nG` 输出包含 `docker`，表示当前登录会话已加载 Docker 用户组。
 3. `docker info` 输出服务端版本、`Arch=aarch64`（或 `arm64`）及 `OS=linux`，表示当前用户可以访问 Docker 服务。
-4. 容器命令输出 `aarch64` 且正常退出，表示基础镜像可获取、容器可正常运行。首次执行时会拉取该镜像。
+4. `docker buildx version` 输出插件版本号。
+5. 容器命令输出 `aarch64` 且正常退出，表示基础镜像可获取、容器可正常运行。首次执行时会拉取该镜像。
 
 ## 拉取开源基线并应用补丁
 
@@ -195,7 +207,10 @@ docker logs --tail 100 openviking-context
 
 容器启动后建议预留 **120 秒**完成初始化，每隔约 **5 秒**检查一次。两个接口均返回 HTTP 200，且 `/health` 的 `status` 为 `ok`、`healthy` 为 `true`，`/ready` 的 `status` 为 `ready` 时，即可确认启动成功。
 
-等待 120 秒后仍未就绪时，查看容器日志。`/ready` 返回 HTTP 503 时，可用 `curl -sS http://127.0.0.1:1933/ready` 查看响应中的 `reason` 或 `checks`。
+`/ready` 返回 HTTP 503 时，执行 `curl -sS http://127.0.0.1:1933/ready` 查看响应体，结合容器日志排查。
+
+- 若 `reason` 为 `initializing`，服务仍在初始化。按上述间隔重试，超过 120 秒仍未就绪时，检查启动日志中的错误。
+- 若响应包含 `checks`，请检查各组件及其子项。状态为 `ok`、`not_configured` 或 `not_supported` 的检查项不会导致 503。若 `checks.embedding` 提示超时或连接失败，请核对 `OV_EMBEDDING_API_BASE`，并检查容器能否访问该地址。
 
 | 启动参数 | 含义及填写方式 |
 |---|---|
