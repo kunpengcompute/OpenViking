@@ -1,0 +1,129 @@
+{
+  "version": "office-benchmark-1",
+  "model": "volcengine/deepseek-v4.1-flash",
+  "response_model": "deepseek-v4-1-flash-261017",
+  "agent_browser": "0.41.2",
+  "playwright": "1.58.2",
+  "extraction": {
+    "max_tokens": 8192,
+    "extra_request_body": {
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "provider": "openai",
+    "timeout": 180,
+    "max_retries": 1
+  },
+  "embedding": {
+    "provider": "openai",
+    "model": "bge-m3",
+    "dimension": 1024
+  },
+  "judge": {
+    "temperature": 0,
+    "max_tokens": 12000,
+    "thinking": false
+  },
+  "execution": {
+    "context_window": 256000,
+    "base_context_ratio": 0.3,
+    "capacity_ratio": 0.7,
+    "max_tokens": 32768,
+    "recursion_limit": 1000,
+    "model_call_timeout_seconds": 180,
+    "thinking": true,
+    "native_tool_compression": true,
+    "browser_only": false,
+    "recall_timeout": 30,
+    "memory_detail": "full"
+  },
+  "reader": {
+    "search_mode": "context",
+    "ranking": "openclaw",
+    "prefer_leaf": true,
+    "prefer_abstract": true,
+    "score_threshold": 0.1,
+    "recall_limit": 5,
+    "recall_quotas": null,
+    "experience_enabled": false,
+    "context_timeout": 10,
+    "context_token_budget": 256000
+  },
+  "context": {
+    "tool_results": true,
+    "safety_margin": 512,
+    "batch_tool_messages": false,
+    "commit_wait_timeout": 300,
+    "poll_interval": 0.5,
+    "poll_max_interval": 2,
+    "retry_attempts": 2,
+    "summary_check_interval": 2,
+    "context_failure": "raise"
+  },
+  "ov_policy": {
+    "io_timeout": 5,
+    "fail_open": true,
+    "recall_agent_memories": true
+  },
+  "cases": {
+    "schedule": {
+      "peer": "office-schedule-agent",
+      "candidate_limit": 25,
+      "ordinary_retries": 0,
+      "enable_todos": true
+    },
+    "timesheet": {
+      "peer": "office-timesheet-agent",
+      "candidate_limit": 25,
+      "ordinary_retries": 0,
+      "enable_todos": true
+    },
+    "mail": {
+      "peer": "office-mail-agent",
+      "candidate_limit": 25,
+      "ordinary_retries": 0,
+      "enable_todos": true
+    },
+    "ppt_update": {
+      "peer": "ppt-six-agent",
+      "candidate_limit": 25,
+      "ordinary_retries": 0,
+      "enable_todos": false,
+      "h_commit": {
+        "completed_run_threshold": 1,
+        "keep_recent_count": 0
+      }
+    },
+    "reqdoc_generation": {
+      "peer": "reqdoc-agent",
+      "candidate_limit": 30,
+      "ordinary_retries": 2,
+      "enable_todos": true
+    }
+  },
+  "chat": {
+    "browser": true,
+    "browser_contract_version": 2,
+    "tokens_per_image": 1024,
+    "office_skills": true,
+    "skills": [
+      "pptx",
+      "office-documents",
+      "data-analysis",
+      "agent-browser"
+    ]
+  },
+  "commit": {
+    "token_budget": 256000,
+    "commit_token_threshold_ratio": "0.7",
+    "completed_run_threshold": 5,
+    "keep_recent_count": 8
+  },
+  "reader_defaults": {
+    "enabled": true,
+    "candidate_limit": 25,
+    "target_uris": null,
+    "max_injected_chars": 4000
+  }
+}

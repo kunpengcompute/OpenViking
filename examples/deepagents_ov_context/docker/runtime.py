@@ -206,9 +206,9 @@ def main() -> None:
 
         raise SystemExit(run_chat([*chat_args(), *args], data_dir()))
     elif command == "pages":
-        from benchmark.office.admin.datasets import check
+        from benchmark.office.admin.datasets import check_runtime
 
-        check()
+        check_runtime()
         execute_module(
             "benchmark.office.cases.page_layer",
             [

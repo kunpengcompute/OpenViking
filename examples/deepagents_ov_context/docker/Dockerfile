@@ -63,6 +63,7 @@ CMD ["ov"]
 
 FROM ov AS chat
 ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.playwright.dev
+ARG OV_OFFICE_CASE
 RUN dnf --disablerepo='*source*' --disablerepo='*debuginfo*' install -y \
       git tar gzip xz unzip openssl nss nspr atk at-spi2-atk \
       cups-libs libdrm libXcomposite libXdamage libXfixes libXrandr \
@@ -78,7 +79,7 @@ RUN bash examples/deepagents_ov_context/scripts/deploy.sh install-pptx-renderer
 RUN bash examples/deepagents_ov_context/scripts/deploy.sh install-pptx-skill
 RUN bash examples/deepagents_ov_context/scripts/deploy.sh install-office-skills \
     && test ! -L benchmark/office \
-    && python -m benchmark.office.admin.datasets check \
+    && python -m benchmark.office.admin.datasets check ${OV_OFFICE_CASE:+--case "$OV_OFFICE_CASE"} \
     && php -r 'foreach (["pdo_sqlite", "mbstring", "dom", "intl", "openssl", "fileinfo"] as $name) { if (!extension_loaded($name)) { fwrite(STDERR, "Missing PHP extension: $name\n"); exit(1); } }' \
     && dovecot --version \
     && python -m pip install 'pytest==9.2.0' 'pytest-asyncio==1.5.0' \

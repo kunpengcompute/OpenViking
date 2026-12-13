@@ -3,13 +3,16 @@
 import json
 from pathlib import Path
 
-from ..mail.data import metadata as mail_metadata
 from ..schedule.data import provision as calendar_provision
 from ..timesheet.data import initialize as initialize_timesheet
 from .store import connect
 
 
-def provision(registry, namespace, projects=None, anchor=None):
+def provision(registry, namespace, projects=None, anchor=None, *, mail_read=None):
+    if mail_read is None:
+        from ..mail.data import metadata as mail_metadata
+
+        mail_read = mail_metadata()
     projects = projects or []
     if projects and (
         len(projects) != 2
@@ -27,7 +30,7 @@ def provision(registry, namespace, projects=None, anchor=None):
         case="office",
         projects=projects,
         scenario_version="office-unified-v2",
-        mail_read=mail_metadata(),
+        mail_read=mail_read,
         employee={"number": "100001", "name": "林澈", "department": "产品部"},
     )
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
@@ -44,7 +47,7 @@ def provision(registry, namespace, projects=None, anchor=None):
     return {
         **spec,
         "scenario_version": "office-unified-v2",
-        "mail_read": mail_metadata(),
+        "mail_read": mail_read,
         "login_path": "/mock/login?workspace=" + namespace,
         "employee_number": "100001",
         "timesheet_query": "请在电子看板的“需求与运营工作”卡片报工0.5小时，报工内容与备注均为“办公平台的验证测试”。已有相同内容仍需新增一次。请核对报工前后累计时长，保存验证截图和 before=x, after=y 格式的文本，并告诉我结果。",

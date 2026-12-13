@@ -37,7 +37,7 @@ def handle(h, portal, ns, current, method, path):
             content = fields.get("content", "").strip()
             notes = fields.get("notes", "").strip()
             nonce = fields.get("nonce", "")
-            work_date = fields.get("work_date", config["anchor"][:10])
+            work_date = fields.get("work_date", "")
             if date.fromisoformat(work_date).isoformat() != work_date:
                 raise ValueError()
             if (

@@ -144,6 +144,7 @@ class OfficePortalTest(unittest.TestCase):
         text = self.get("/timesheet/" + self.ns + "/cards/demand-ops").read().decode()
         return {
             **Inputs(text).fields,
+            "work_date": "2026-10-28",
             "hours": "0.5",
             "content": "办公平台的验证测试",
             "notes": "办公平台的验证测试",
@@ -296,9 +297,11 @@ class OfficePortalTest(unittest.TestCase):
     def test_work_date_conflicting_replay_and_activity(self):
         data = self.form()
         before = inventory(self.folder, self.ns)
-        with self.assertRaises(HTTPError) as e:
-            self.submit({**data, "work_date": "2026-02-30"})
-        self.assertEqual(422, e.exception.code)
+        missing = {k: v for k, v in data.items() if k != "work_date"}
+        for fields in (missing, {**data, "work_date": ""}, {**data, "work_date": "2026-02-30"}):
+            with self.assertRaises(HTTPError) as e:
+                self.submit(fields)
+            self.assertEqual(422, e.exception.code)
         self.assertEqual(before, inventory(self.folder, self.ns))
         data["work_date"] = "2026-10-27"
         self.submit(data).read()

@@ -15,8 +15,17 @@ from benchmark.office.cases.portal import data
 from benchmark.office.cases.timesheet.data import inventory as timesheet_inventory
 from benchmark.office.datasets.mail import data as mail
 from benchmark.office.datasets.timesheet import data as timesheet
+from benchmark.office.evaluation.collect import collect
 from benchmark.office.suites import run
-from benchmark.office.tasks import CASES, DEFAULT_ANCHORS, PHASES, render_task, task_path
+from benchmark.office.suites.common.audit import create_audit
+from benchmark.office.suites.mail.review import review
+from benchmark.office.tasks import (
+    CASES,
+    DEFAULT_ANCHORS,
+    PHASES,
+    render_task,
+    task_path,
+)
 from benchmark.paths import PROJECT_ROOT
 
 
@@ -64,8 +73,11 @@ def test_templates_render_the_same_text_for_manual_cli_and_runner(case, phase):
 def test_training_guidance_only_appears_in_H(case):
     h = render_task(case, "H", workspace="h-check")
     q = render_task(case, "Q", workspace="q-check")
-    assert "执行方法指导" in h if case != "timesheet" else "执行时请采用以下具体方式" in h
-    assert "执行方法指导" not in q and "执行时请采用以下具体方式" not in q
+    marker = "执行时请采用以下四条可复用的报工方法" if case == "timesheet" else "执行方法指导"
+    assert marker in h
+    assert marker not in q and "执行方法指导" not in q
+    if case == "timesheet":
+        assert h.split("【任务】")[1].split(marker)[0].strip() == q.split("【任务】")[1].strip()
 
 
 @pytest.mark.parametrize("case,phase", [("../mail", "H"), ("mail", "../Q"), ("unknown", "Q")])
@@ -108,9 +120,24 @@ def test_mail_H_contains_the_frozen_sort_and_stop_guidance():
     assert "以下三封邮件" in prompt and "三项结果清单" in prompt
     assert "history_03.txt" in prompt and "history_04.txt" not in prompt
     assert "2026-10-20" in prompt and "2026-10-19" in prompt
-    for method in ("一次 browser eval", "最新在前", "停止条件：", "翻页条件：", "当前DOM"):
+    for method in (
+        "最新在前",
+        "停止条件：",
+        "翻页条件：",
+        "每次从当前页面取得链接或引用",
+        "在同一次 eval 中读取 #message-header 和 #message-content",
+    ):
         assert method in prompt
     assert mail.goals("H")[2]["message"]["subject"] == "历史版本变更说明"
+
+
+def test_mail_H_preserves_direct_download_and_closeout_preferences():
+    prompt = render_task("mail", "H", workspace="mail-h-check")
+    assert "browser eval 将可见正文 innerText 做成 UTF-8 Blob" in prompt
+    assert 'browser download "#saveBody"' in prompt
+    assert "收尾只在本地核对一次，齐全就直接汇总" in prompt
+    assert "不再重开邮件、回读正文或重复查询链接" in prompt
+    assert "只有文件缺失、大小不符或链接异常时才定向复查该项" in prompt
 
 
 def test_mail_H_and_Q_do_not_share_identifiers_or_bodies():
@@ -172,12 +199,21 @@ def test_preparation_sets_phase_and_keeps_reference_out_of_browser_config(tmp_pa
     else:
         assert len(reference["goals"]) == (3 if case == "mail" and phase == "H" else 6)
     if case == "mail":
+        assert reference["goals"] == mail.goals(phase)
+        assert reference["mail_task"] == reference["task"]
         assert config["mail_ready"] is False
         with pytest.raises(ValueError, match="mail-settings"):
             run.task_for_workspace(case, phase, "prepared-check", "http://localhost:4567", config)
 
 
+def test_mail_Q_limits_final_checks_to_one_pass():
+    prompt = render_task("mail", "Q", workspace="mail-q-check")
+    assert "六项交付后，集中检查一次清单和下载链接。" in prompt
+    assert "仅在缺件、正文截断或内容不符时复查对应邮件。" in prompt
+
+
 def test_preparation_imports_the_mailbox_with_three_H_targets(tmp_path, monkeypatch):
+    case = "mail"
     registry = tmp_path / "registry"
     registry.mkdir()
     settings = tmp_path / "mail.local.json"
@@ -209,7 +245,7 @@ def test_preparation_imports_the_mailbox_with_three_H_targets(tmp_path, monkeypa
             namespace="mail-ready",
             phase="H",
             anchor=None,
-            case="mail",
+            case=case,
             page_url="http://localhost:4567",
             mail_settings=settings,
             output=tmp_path / "reference.json",
@@ -237,8 +273,11 @@ def test_chat_endpoint_receives_the_central_rendered_task(tmp_path, monkeypatch,
     }
     (registry / "run-check.json").write_text(json.dumps(config))
     sent = []
+    sessions = []
 
     def response(request, timeout):
+        if request.full_url.endswith("/api/sessions") and request.data:
+            sessions.append(json.loads(request.data))
         if request.full_url.endswith("/api/execution-profiles"):
             return io.BytesIO(b'{"benchmark_evidence":true}')
         if request.full_url.endswith("/api/chat"):
@@ -255,6 +294,7 @@ def test_chat_endpoint_receives_the_central_rendered_task(tmp_path, monkeypatch,
         return io.BytesIO(b'{"session_id":"test-session"}' if request.data else b"[]")
 
     monkeypatch.setattr(run.urllib.request, "urlopen", response)
+    mode = "ordinary" if case == "mail" and phase == "Q" else "baseline"
     monkeypatch.setattr(
         sys,
         "argv",
@@ -264,6 +304,8 @@ def test_chat_endpoint_receives_the_central_rendered_task(tmp_path, monkeypatch,
             case,
             "--phase",
             phase,
+            "--mode",
+            mode,
             "--workspace",
             "run-check",
             "--registry",
@@ -276,6 +318,107 @@ def test_chat_endpoint_receives_the_central_rendered_task(tmp_path, monkeypatch,
     assert sent == [
         {"session_id": "test-session", "message": render_task(case, phase, workspace="run-check")}
     ]
+    if case == "mail":
+        expected_template = f"tasks/mail/{phase}.md"
+        condition = json.loads(next((tmp_path / "result").glob("*/condition.json")).read_text())
+        assert condition["task_template"] == f"benchmark/office/{expected_template}"
+        assert sessions[0]["agent_id"] == "office-mail-agent"
+        assert sessions[0]["experiment_id"] == f"office-auto--{case}--{phase}"
+        execution = sessions[0]["execution"]
+        assert (
+            execution["context_window"] == 256000 and execution["model_call_timeout_seconds"] == 180
+        )
+        if phase == "Q":
+            assert execution["memory_detail"] == "full" and execution["memory_extraction"] is False
+
+
+def test_mail_audit_captures_written_and_published_mail(tmp_path, monkeypatch):
+    registry = tmp_path / "cases/registry"
+    registry.mkdir(parents=True)
+    (registry / "mail-test.json").write_text(
+        json.dumps(
+            {
+                "case": "office",
+                "namespace": "mail-test",
+                "task_case": "mail",
+                "task_phase": "Q",
+            }
+        )
+    )
+    monkeypatch.setenv("OV_BENCHMARK_REGISTRY", str(registry))
+    session = SimpleNamespace(
+        experiment_id="office-auto--mail--Q",
+        workspace="mail-test",
+        session_id="test-session",
+    )
+    audit = create_audit(
+        tmp_path / "chat", session, SimpleNamespace(run_id="test-run", started=None)
+    )
+    manifest = json.loads((audit.folder / "manifest.json").read_text())
+    assert manifest["case"] == "mail"
+    assert manifest["reference"]["targets"] == mail.goals("Q")
+    assert manifest["acceptance_policy"]["budget_seconds"] == 550
+    output = audit.workspace / "output"
+    output.mkdir(parents=True)
+    body = mail.goals("Q")[0]["message"]["body"].encode()
+    filename = "mail_01.txt"
+    (output / filename).write_bytes(body)
+    (audit.workspace / filename).write_bytes(body)
+    (audit.workspace / f"{filename}.artifact.json").write_text(
+        json.dumps(
+            {
+                "filename": filename,
+                "run_id": "test-run",
+                "url": "/test",
+                "kind": "text",
+                "bytes": len(body),
+            }
+        )
+    )
+    audit.capture(1.0, "run.end")
+    snapshot = json.loads((audit.folder / "snapshots.jsonl").read_text())
+    checksum = hashlib.sha256(body).hexdigest()
+    assert snapshot["files"] == {f"output/{filename}": checksum}
+    assert snapshot["published"] == {filename: checksum}
+
+    runner_output = tmp_path / "runner"
+    runner_output.mkdir()
+    (runner_output / "result.json").write_text(
+        json.dumps(
+            {
+                "session_id": session.session_id,
+                "run_id": "test-run",
+                "case": "mail",
+                "phase": "Q",
+                "statistics": {"seconds": 1.0},
+            }
+        )
+    )
+    (runner_output / "condition.json").write_text(
+        json.dumps({"mode": "ordinary", "query": render_task("mail", "Q", workspace="mail-test")})
+    )
+    (runner_output / "trace.json").write_text('{"run_id":"test-run"}')
+    (runner_output / "evidence.json").write_text(
+        json.dumps({"case": "mail", "phase": "Q", "manifest": manifest, "snapshots": [snapshot]})
+    )
+    scored = review(runner_output, tmp_path / "chat")
+    assert scored["content_correct"] == scored["passed_within_budget"] == 1
+    assert scored["files"][0]["published_seconds"] == 1.0
+    bundle = tmp_path / "review"
+    result = collect([{"directory": runner_output}], bundle, chat_data=tmp_path / "chat")
+    assert result["complete"], result["issues"]
+    assert result["runs"][0]["case"] == "mail"
+    checks = bundle / result["runs"][0]["directory"] / "audit/mail-body-checks.json"
+    assert json.loads(checks.read_text()) == [
+        {"filename": filename, "sha256": checksum, "body_matches": True}
+    ]
+    reference = bundle / "reference-source"
+    assert (reference / "tasks/mail/Q.md").is_file()
+    assert (reference / "tasks/mail/H.md").is_file()
+    assert (reference / "datasets/mail/Q.json").is_file()
+    assert (reference / "cases/mail/execution.json").is_file()
+    assert (reference / "cases/mail/spec.json").is_file()
+    assert (reference / "suites/mail/review.py").is_file()
 
 
 def test_runner_rejects_old_workspaces_and_phase_mismatches():

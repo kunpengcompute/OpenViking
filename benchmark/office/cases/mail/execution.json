@@ -1,6 +1,11 @@
 {
+  "context_window": 256000,
   "max_tokens": 32768,
   "recursion_limit": 1000,
   "thinking": true,
-  "timeout_seconds": 900
+  "timeout_seconds": 900,
+  "model_call_timeout_seconds": 180,
+  "memory_detail": "full",
+  "memory_budget_tokens": 1600,
+  "memory_budget_chars": 4000
 }

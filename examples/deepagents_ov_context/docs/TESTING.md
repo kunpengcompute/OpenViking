@@ -105,8 +105,9 @@ bash examples/deepagents_ov_context/scripts/container.sh run python -m \
 
 ## 4. 业务案例与记忆对比
 
-- 日程、报工、邮件、PPT 更新和资料生成文档：按[数据集部署与执行](DEPLOYMENT.md#7-办公案例数据集部署)运行。
-- 正式提示词统一位于 `benchmark/office/tasks/`，手工复制和执行脚本共用同一模板。H 为准备轮，含执行方法指导；Q 为测试轮，原生与 OV 组使用同一份任务。
+[办公案例性能测试总览](../../../benchmark/office/README.md)介绍五个案例的任务和评价指标。按[部署指南第 7 章](DEPLOYMENT.md#7-办公案例数据集部署)准备数据、账号和独立工作区。正式对照使用本章的统一入口，部署指南中的单轮命令可用于调试。
+
+H 是记忆准备轮，提示词包含执行方法指导。Q 是性能测试轮，原生组和普通记忆组使用相同的任务提示、初始数据、模型和评分规则。手工执行与脚本执行共用下列模板。
 
 | 案例 | H | Q |
 |---|---|---|
@@ -116,13 +117,32 @@ bash examples/deepagents_ov_context/scripts/container.sh run python -m \
 | PPT 更新 | [H.md](../../../benchmark/office/tasks/ppt_update/H.md) | [Q.md](../../../benchmark/office/tasks/ppt_update/Q.md) |
 | 资料生成文档 | [H.md](../../../benchmark/office/tasks/reqdoc_generation/H.md) | [Q.md](../../../benchmark/office/tasks/reqdoc_generation/Q.md) |
 
-通过 `python -m benchmark.office.tasks --case mail --phase H --workspace mail-h --page-url http://127.0.0.1:19482` 输出填好入口的任务。邮件 H 使用三个准备目标，Q 使用六个验收目标，数据集版本为 `office-mail-h3-q6-v2`；H/Q 使用独立的主题、日期、正文及标识。准备后按工作区中的 case/phase 执行，旧单项工作区使用新的 namespace 重新准备。
+日程、报工和邮件可在仓库根目录渲染任务。以邮件 H 为例，工作区名称和页面地址须与部署环境一致。
+
+```bash
+python -m benchmark.office.tasks --case mail --phase H --workspace mail-h --page-url http://127.0.0.1:19482
+```
+
+邮件使用 `office-mail-h3-q6-v2` 数据集。H 有三个准备目标，Q 有六个验收目标，两阶段使用独立的主题、日期、正文和标识。旧单项工作区需换用新的命名空间重新准备。
 
 ### 4.1 配置与验收预算
 
-普通记忆Reader候选数为25，实际注入数量及Token／字符预算由Reader配置控制。Session保存创建时的有效配置，调整配置后创建新Session。
+从同一提交部署 Chat、OV、办公页面、执行脚本和评分服务。以下命令均从仓库根目录执行。
 
-验收预算和重复次数由 `benchmark/office/evaluation/policy.json` 固定，任务成功率按[AI复核提示词](../../../benchmark/office/evaluation/AI_REVIEW_PROMPT.md)结合实际证据评审。
+#### 生成 Chat 环境配置
+
+在部署机上查看普通记忆组的执行参数，并生成 Chat 环境文件。
+
+```bash
+python -m benchmark.office.suites.benchmark show
+python -m benchmark.office.suites.benchmark chat-env > office-benchmark.env
+```
+
+将 `office-benchmark.env` 加载到 Chat 服务。服务地址、账号、密钥和代理由部署系统提供。生成开启 Thinking，记忆提取关闭 Thinking。五案均启用 `pptx`、`office-documents`、`data-analysis` 和 `agent-browser`。
+
+- [公共配置](../../../benchmark/office/benchmark.json)指定生成、提取和评分模型、向量模型、工具版本、召回策略及分案例参数。
+- [各案例目录](../../../benchmark/office/cases/)下的 `execution.json` 指定召回详情、Token 与字符上限和运行超时。两处共有字段必须一致。以 `show` 输出核对合并后的参数，配置变更后创建新会话。
+- [评分策略](../../../benchmark/office/evaluation/policy.json)定义业务时间预算和重复次数。邮件的目标数和预算取自[邮件验收配置](../../../benchmark/office/cases/mail/spec.json)。业务预算用于评分，超出预算仍需统计到运行结束。
 
 | 案例 | Q轮预算／秒 | 质量统计 |
 |---|---:|---|
@@ -132,7 +152,38 @@ bash examples/deepagents_ov_context/scripts/container.sh run python -m \
 | PPT更新 | 120 | 六项修改及完整回读的预算内通过率 |
 | 资料生成文档 | 550 | 六章等权、27个检查点的综合得分 |
 
-每组执行三轮，固定分母为18。AI逐项核验内容、完成时点与交付条件，给出通过、失败或无法核定，引用快照行号、call ID和产物内容。完成时点只有预算后的观测上界时，预算内结果列为待核定。两组均100%时按满分规则判定达成目标，提升仍记录0个百分点。
+#### 切换模型
+
+在 `benchmark/office/benchmark.json` 中设置 `model`（请求使用的模型 ID）和 `response_model`（服务实际返回的模型名）。同步更新 Chat、OV 提取和评分服务的部署配置。`chat-env` 只生成运行参数，不修改服务的模型 ID。更换模型后重新生成预检回执，使用新的运行目录。单轮目录中的 `validation-config.json` 是校验记录，不作为配置输入。
+
+#### 部署预检
+
+在部署机上将 `CHAT_MODELS`、`OV_CONF` 和 `JUDGE_MODELS` 分别指向 Chat、OV 和评分服务实际加载的 JSON 文件。将本提交的[评分提示词](../../../benchmark/office/evaluation/AI_REVIEW_PROMPT.md)挂载到评分容器，`JUDGE_PROMPT` 指向该挂载文件。每批为 `RECEIPT` 指定一个尚不存在的文件路径。
+
+```bash
+python -m benchmark.office.suites.benchmark preflight \
+  --chat "$CHAT_MODELS" --ov "$OV_CONF" --judge "$JUDGE_MODELS" \
+  --review-prompt "$JUDGE_PROMPT" --receipt "$RECEIPT"
+```
+
+预检核对 `chat_model`、`vlm`、`embedding.dense` 和评分提示词哈希。回执只保存公开配置和文件摘要。将回执只读挂载到 Chat 容器，容器内的 `RECEIPT` 指向挂载路径。评分密钥只保留在评分端。更换配置或镜像后重新预检。预检只核对文件，服务可用性和网关实际路由需另行确认。
+
+#### 执行 H 和 Q
+
+在 Chat 容器中执行 `run`，每次启动一轮。入口先核对回执和工具版本，再自动添加 `--validate-config`，为网页案例指定 `--case`，为 PPT 和资料生成指定 `--peer`。工具默认位于 `/opt/ov-tools/node_modules/.bin`，如需更改，在案例名前指定 `--tools`。其余执行参数放在案例名后。
+
+以报工 H 为例，使用新用户和已准备的 H 工作区。`OV_KEY_FILE` 是 OV 密钥文件路径。
+
+```bash
+python -m benchmark.office.suites.benchmark run --receipt "$RECEIPT" timesheet \
+  --phase H --mode current --user "$H_USER" --workspace "$H_WORKSPACE" \
+  --registry "$REGISTRY" --chat-url "$CHAT_URL" --page-url "$PAGE_URL" \
+  --ov-url "$OV_URL" --ov-key "$OV_KEY_FILE" --output "$H_OUTPUT"
+```
+
+1. **准备记忆**。每案使用独立空池，H 采用 `--mode current`。确认业务完成后提交归档，等待提取和索引就绪，记录并冻结记忆指纹。网页案例的 H 归档需单独提交。PPT 还需独立复核 H 产物，通过后记录 Run ID、案例契约指纹及证据路径，详见 [PPT 案例说明](../../../benchmark/office/cases/ppt_update/README.md)。
+2. **执行对照**。按 B1、O1、O2、B2、B3、O3 顺序运行六轮 Q。B 使用 `--mode baseline`，O 使用 `--mode ordinary`。每轮新建会话和工作区。O 复用本案 H 用户和冻结记忆池。PPT 与资料生成按各自执行脚本要求传入记忆指纹和审核文件。
+3. **核对结果**。统一入口只负责单轮执行，工作区准备、外部评分和异常补跑需单独安排。直接调用底层脚本仅添加 `--validate-config` 会跳过部署回执和工具版本检查。
 
 ### 4.2 证据采集与AI复核
 
@@ -143,7 +194,13 @@ runner创建带 `office-auto--案例名--H/Q` 标记的Session，标准Chat在�
 - SSE、模型输入、工具参数与返回、最终答复、下载文件及回执随运行目录保存。完整Run耗时和实际模型usage继续由执行链路统计。
 - 运行结束后，向AI提供正式Run清单、冻结任务及输入、证据目录和复核提示词。AI产出逐项复核账本和分案例报告，核对证据后形成最终验收结果。
 
-PPT普通记忆Q使用已完成的H目录和复核记录。先执行H并检查真实提交、提取及记忆指纹，再按提示词复核H产物；复核通过后记录H的Run ID、案例契约指纹及证据路径。执行方式见[PPT案例说明](../../../benchmark/office/cases/ppt_update/README.md)。
+每轮在输出目录核对以下文件。配置或轨迹检查未通过时，执行脚本返回非零退出码。保留证据并排查差异，不能仅凭 `result.json` 中的 `done` 判定样本有效。
+
+| 文件 | 核对内容 |
+|---|---|
+| `session.json` | 创建会话时的实际配置快照 |
+| `validation-config.json` | 任务发出前检查的期望配置、差异字段、业务预算和文件指纹 |
+| `validation-trace.json` | 实际返回模型集合和首次模型输入的记忆注入检查 |
 
 ### 4.3 汇总AI复核材料
 
@@ -158,9 +215,19 @@ bash examples/deepagents_ov_context/scripts/container.sh run python -m \
 
 目录中包含AI提示词、正式Run清单、实际任务、模型及工具轨迹、冻结参考、文件版本和输入／产物。将整份目录交给AI，从根目录 `README.md` 开始。`issues.json`列出缺失或损坏证据，脚本保留失败Run。归档目录映射及输出结构见[材料汇总说明](../../../benchmark/office/evaluation/README.md#一条命令汇总材料)。
 
+独立评分按公共配置中的 `judge` 参数执行。评分后将 `RUN_DIR` 指向保存 `result.json` 的单轮目录，`SCORE_JSON` 指向该轮评分回执。
+
+```bash
+python -m benchmark.office.suites.benchmark check-review --run "$RUN_DIR" --review "$SCORE_JSON"
+```
+
+检查将回执中的 `run_id`、`model` 和 `prompt_sha256` 与生成记录、预期返回模型和评分提示词哈希比对。若模型服务升级导致返回名变化，先核实路由，再更新配置并重新预检。随后按[单轮评分规则](../../../benchmark/office/evaluation/README.md#单轮评分校验)检查时点、状态和计分。命令输出已通过分数、上界及待核定数。校验失败时保留原始响应，复核同一轮证据后另存修正回执，再执行校验。
+
 ### 4.4 性能汇总
 
-三次Q执行完成后汇总完整任务耗时与Token：
+原生组和普通记忆组各取三轮有效 Q。Run 异常终止时保留原始证据，使用相同配置、新会话和新工作区补跑，普通记忆组复用冻结的 H 记忆池。用首次正常结束的补跑替换异常轮，记录两个 Run ID。正常结束的超预算交付和业务失分仍计入统计。
+
+以 PPT 为例，将选定的六轮目录传给汇总脚本。
 
 ```bash
 python -m benchmark.office.suites.common.report \
@@ -169,7 +236,19 @@ python -m benchmark.office.suites.common.report \
   --output result/ppt/performance.json
 ```
 
-汇总检查三次独立Run、案例预算和模型／输入条件，保留失败及超时样本，输出完整耗时、Agent／OV LLM用量及优化百分比。OV用量尚未采集时保留为空。质量结果、分步完成时点及累计时延由AI复核账本提供，性能脚本只统计原始测量数据。
+脚本检查轮次独立性、案例预算、模型和输入条件，输出完整耗时、Agent 与 OV 的模型用量和变化百分比。未采集的 OV 用量留空。质量得分、分步完成时点和累计时延取自 AI 复核账本。
+
+### 4.5 验收标准
+
+每轮满分 6 分，每组三轮满分 18 分。按[评分提示词](../../../benchmark/office/evaluation/AI_REVIEW_PROMPT.md)逐项核验内容、完成时点和交付条件，引用快照行号、调用 ID 和产物内容。若只有预算后的观测上界，无法证明预算内是否完成，则标记为待核定。
+
+以原生组为基准，按未舍入的数据逐案比较。三项指标均达成时，该案例达标。
+
+| 指标 | 判定规则 |
+|---|---|
+| 完整耗时 | 普通记忆组平均耗时增幅不超过 20% |
+| Q 轮总 Token | 合计 Agent 与 OV 内部模型用量，平均降幅至少 10% 为基本目标，至少 30% 为挑战目标 |
+| 预算内成功率 | 提升至少 10 个百分点为基本目标，至少 15 个百分点为挑战目标。普通记忆组满分即达成成功率目标，提升仍按实际差值记录。两组均满分时提升为 0 个百分点 |
 
 ## 5. 执行记录
 

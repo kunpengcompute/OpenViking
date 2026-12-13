@@ -11,10 +11,14 @@ import re
 import shutil
 from pathlib import Path, PurePosixPath
 
+from benchmark.office.evaluation.scoring import mail_body_matches
+from benchmark.office.suites.common.audit import BENCHMARK_CASES
 from benchmark.paths import PROJECT_ROOT
 
-CASES = {"schedule", "timesheet", "mail", "ppt_update", "reqdoc_generation"}
+CASES = set(BENCHMARK_CASES)
 RUN_FILES = (
+    "validation-config.json",
+    "validation-trace.json",
     "condition.json",
     "result.json",
     "trace.json",
@@ -201,6 +205,15 @@ def snapshots(bundle, audit, exported, destination):
     if not manifest:
         bundle.issue("missing_manifest", audit or destination, "Frozen case reference is missing")
     references = {}
+    mail_targets = {}
+    mail_checks = []
+    published = set()
+    if manifest.get("case") == "mail":
+        for target in manifest.get("reference", {}).get("targets", []):
+            message = target.get("message") if isinstance(target, dict) else None
+            if isinstance(message, dict) and isinstance(target.get("filename"), str):
+                if all(isinstance(message.get(k), str) for k in ("subject", "body")):
+                    mail_targets[target["filename"]] = message
     source = manifest.get("reference", {}).get("source")
     if isinstance(source, str):
         references.setdefault(source, set())
@@ -220,6 +233,8 @@ def snapshots(bundle, audit, exported, destination):
                     bundle.issue("invalid_blob_hash", logical, str(sha))
                     continue
                 references.setdefault(sha, set()).add(logical)
+                if field == "published" and logical in mail_targets:
+                    published.add((logical, sha))
     for sha, names in references.items():
         if not HASH.fullmatch(sha):
             bundle.issue("invalid_blob_hash", destination, sha)
@@ -228,6 +243,16 @@ def snapshots(bundle, audit, exported, destination):
         copied = bundle.copy(blob, destination + "/blobs/" + sha, expected=sha)
         if copied:
             for name in names:
+                if (name, sha) in published and digest(copied) == sha:
+                    mail_checks.append(
+                        {
+                            "filename": name,
+                            "sha256": sha,
+                            "body_matches": mail_body_matches(
+                                copied.read_bytes(), mail_targets[name]
+                            ),
+                        }
+                    )
                 logical = PurePosixPath(name)
                 if logical.is_absolute() or ".." in logical.parts or "\\" in name:
                     bundle.issue(
@@ -238,6 +263,10 @@ def snapshots(bundle, audit, exported, destination):
                     bundle.copy(
                         blob, destination + "/versions/" + sha + "/" + str(logical), expected=sha
                     )
+    if mail_checks:
+        bundle.generated(
+            destination + "/mail-body-checks.json", mail_checks, "manifest.json + published blobs"
+        )
     return manifest
 
 
@@ -331,6 +360,10 @@ def collect(runs, output, *, chat_data=None, source_root=PROJECT_ROOT):
         source_root / "benchmark/office/evaluation/AI_REVIEW_PROMPT.md", "AI_REVIEW_PROMPT.md"
     )
     bundle.copy(source_root / "benchmark/office/evaluation/policy.json", "policy.json")
+    bundle.copy(
+        source_root / "benchmark/office/evaluation/scoring.py",
+        "reference-source/evaluation/scoring.py",
+    )
     index = []
     for ordinal, (folder, override, result) in enumerate(loaded, 1):
         condition = bundle.object(folder / "condition.json", required=True)
@@ -443,6 +476,16 @@ def collect(runs, output, *, chat_data=None, source_root=PROJECT_ROOT):
                 bundle.tree(
                     source_root / f"benchmark/office/{kind}/{case}",
                     f"reference-source/{kind}/{case}",
+                )
+            if case == "mail":
+                execution = f"cases/{case}/execution.json"
+                bundle.copy(
+                    source_root / f"benchmark/office/{execution}",
+                    f"reference-source/{execution}",
+                )
+                bundle.tree(
+                    source_root / f"benchmark/office/suites/{case}",
+                    f"reference-source/suites/{case}",
                 )
             spec = source_root / f"benchmark/office/cases/{case}/spec.json"
             if spec.exists():

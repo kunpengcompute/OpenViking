@@ -119,9 +119,9 @@ def prepare_dovecot(data: Path, uid: int, gid: int) -> None:
 
 
 def case_commands(data: Path, env: dict[str, str]) -> list[tuple[str, list[str], bool]]:
-    from benchmark.office.admin.datasets import check
+    from benchmark.office.admin.datasets import check_runtime
 
-    check()
+    check_runtime()
     if os.getuid() != 0:
         raise ValueError("Case services require the container supervisor to start as root")
     mailbox = data / "cases/mailbox"

@@ -46,7 +46,7 @@ admin=("${compose[@]}" -f "$task_dir/docker/compose.admin.yaml" run --rm --no-de
 case "$command" in
   build)
     [[ -d "$task_dir/../../benchmark/office" && ! -L "$task_dir/../../benchmark/office" ]] || {
-      echo 'Chat requires the complete benchmark/office source directory.' >&2; exit 1;
+      echo 'Chat requires the benchmark/office source directory.' >&2; exit 1;
     }
     exec "${compose[@]}" build ov chat "$@" ;;
   init|configure) exec "${admin[@]}" "$command" "$@" ;;

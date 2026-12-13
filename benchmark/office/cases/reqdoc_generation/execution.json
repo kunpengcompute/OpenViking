@@ -7,5 +7,6 @@
   "model_call_timeout_seconds": 180,
   "memory_budget_tokens": 4000,
   "memory_detail": "full",
-  "candidate_limit": 30
+  "candidate_limit": 30,
+  "memory_budget_chars": 4000
 }

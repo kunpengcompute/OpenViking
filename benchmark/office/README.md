@@ -1,41 +1,60 @@
-# 办公案例测试套
+# 办公案例性能测试
 
-提供日程、报工、邮件、PPT 更新和资料生成文档五个固化案例。H 为记忆准备轮，Q 为独立会话中的测试轮；执行通过 Chat HTTP/SSE 接口完成。
+这组测试用五个模拟办公任务评估 OpenViking（OV）普通记忆对 Agent 的影响。每个案例对比原生组与普通记忆组，观察 Agent 在规定时间内能完成多少工作，完成整轮任务需要多长时间、消耗多少 Token。
 
-| 案例 | 任务与数据 | 执行入口 |
+## 测试案例
+
+点击案例名称可查看测试任务原文。时间预算从该轮任务开始时计算，六个子任务共用一份预算。
+
+| 案例 | 案例 ID | 测试任务 | 时间预算 |
+|---|---|---|---:|
+| [日程](tasks/schedule/Q.md) | `schedule` | 按部门规范创建六场会议，选择对应日历并预约会议室 | 450 秒 |
+| [报工](tasks/timesheet/Q.md) | `timesheet` | 在六张任务卡片上登记工时，核对新增记录和工时增量，交付截图 | 300 秒 |
+| [邮件](tasks/mail/Q.md) | `mail` | 按发件人、主题和日期等条件定位六封邮件，逐封导出完整正文并提供下载链接 | 550 秒 |
+| [PPT 更新](tasks/ppt_update/Q.md) | `ppt_update` | 按顺序完成六组指定修改，逐项校验后交付更新后的演示文稿 | 120 秒 |
+| [资料生成](tasks/reqdoc_generation/Q.md) | `reqdoc_generation` | 根据六份业务资料编写六章需求文档，引用原型依据并计算两项业务指标 | 550 秒 |
+
+## 对照设计
+
+每个案例分为记忆准备（H）和性能测试（Q）两个阶段。
+
+**H 阶段**使用独立的记忆池。Agent 根据任务提示和方法指导完成同类任务，OV 从执行记录中提取普通记忆。提取完成后冻结记忆池，供该案例的普通记忆组使用。H 阶段的耗时和 Token 不计入 Q 阶段的统计。
+
+**Q 阶段**使用新的会话和工作区。两组使用相同的任务提示、初始业务数据、模型和评分规则，各执行三轮。
+
+| 分组 | 记忆使用方式 |
+|---|---|
+| 原生组（`baseline`） | Agent 直接执行任务，不接入 OV |
+| 普通记忆组（`ordinary`） | 从本案例的 H 记忆池召回相关普通记忆，三轮共用同一份记忆，不写入新的记忆 |
+
+## 评价指标
+
+每个案例单独汇总。成功率衡量预算内的业务完成情况，耗时和 Token 衡量整轮执行成本。
+
+| 指标 | 统计方式 | 两组如何比较 |
 |---|---|---|
-| 日程 | `tasks/schedule/{H,Q}.md`；`datasets/schedule/` | `benchmark.office.suites.run --case schedule` |
-| 报工 | `tasks/timesheet/{H,Q}.md`；`datasets/timesheet/` | `benchmark.office.suites.run --case timesheet` |
-| 邮件 | `tasks/mail/{H,Q}.md`；`datasets/mail/` | `benchmark.office.suites.run --case mail` |
-| PPT 更新 | `cases/ppt_update/spec.json`；`tasks/ppt_update/{H,Q}.md`；`datasets/ppt_update/` | `benchmark.office.suites.ppt_update.compare` |
-| 资料生成文档 | `cases/reqdoc_generation/spec.json`；`tasks/reqdoc_generation/{H,Q}.md`；`datasets/reqdoc_generation/` | `benchmark.office.suites.reqdoc_generation.run` |
+| 预算内成功率 | 三轮预算内得分之和除以三轮满分 | 普通记忆组减去原生组，单位为百分点 |
+| 平均耗时 | 从任务开始到运行结束的完整时长，取三轮均值 | 相对原生组的耗时降幅 |
+| 平均 Token 消耗 | 每轮合计 Agent 和 OV 内部的模型 Token，取三轮均值 | 相对原生组的 Token 降幅 |
 
-五案例通过Chat采集实际模型输入、工具轨迹、业务状态快照和交付物，使用[evaluation/AI_REVIEW_PROMPT.md](evaluation/AI_REVIEW_PROMPT.md)进行AI证据复核。预算由[evaluation/policy.json](evaluation/policy.json)固定；PPT为120秒，资料生成文档为550秒、六章27项检查点。性能脚本汇总完整耗时和Token，质量结果来自逐项复核账本。
+日程、报工、邮件和 PPT 更新按子任务计分，每轮 6 项，三轮共 18 项。资料生成按 27 个检查点评分，章内各检查点等权，六章各占 1 分，每轮满分 6 分。
 
-```text
-office/
-├── admin/       # 数据准备、账号与工作区管理
-├── cases/       # 案例实现及公共页面服务
-│   ├── portal/             # 公共登录、导航、工作区初始化与存储连接
-│   ├── schedule/           # 日程
-│   ├── timesheet/          # 报工页面与数据初始化
-│   ├── mail/               # 邮件页面数据
-│   ├── ppt_update/         # PPT 更新
-│   └── reqdoc_generation/  # 资料生成文档
-├── datasets/    # 五个案例的固化数据与评分参考
-│   ├── schedule/           # 日程规则、背景会议、会议室与占用数据
-│   ├── timesheet/          # 报工 H/Q 目标和卡片目录
-│   ├── mail/               # 邮件 H/Q 目标和背景邮件
-│   ├── ppt_update/         # 原始 PPT
-│   └── reqdoc_generation/  # 六份输入资料与评分参考
-├── evaluation/  # AI复核提示词、验收预算与复核记录说明
-├── suites/      # Chat执行、原始证据收集和性能汇总
-│   ├── run.py              # 日程、报工、邮件的统一执行入口
-│   ├── common/             # SSE、证据保存、快照统计等公共能力
-│   ├── ppt_update/         # PPT对照执行与证据采集
-│   └── reqdoc_generation/  # 文档执行与证据采集
-├── tasks/       # 每个案例的 H/Q 提示词
-└── tests/       # 页面、数据及准备脚本回归
-```
+时间预算只用于判定业务得分。以报工为例，若前五条在 300 秒内完成且核验通过，第六条在第 310 秒完成，整轮在第 320 秒结束，则该轮得分为 5/6，耗时记为 320 秒，Token 统计到整轮结束。
 
-部署和执行步骤见[部署指南](../../examples/deepagents_ov_context/docs/DEPLOYMENT.md)与[测试指南](../../examples/deepagents_ov_context/docs/TESTING.md)。原始轨迹、下载文件、日志和报告默认写入仓库根目录的 `result/`；版本演进由 Git 提交记录保存。
+## 评估依据
+
+测试通过 Chat 采集实际模型输入、工具调用轨迹、业务状态快照和交付物。评分时依据这些记录逐项核实结果和完成时间。证据不足的项目标记为待核定。具体规则见[评分说明](evaluation/README.md)、[评分提示词](evaluation/AI_REVIEW_PROMPT.md)和[时间预算配置](evaluation/policy.json)。
+
+## 目录导航
+
+| 目录 | 内容 |
+|---|---|
+| [tasks/](tasks/) | 各案例的 H 和 Q 提示词 |
+| [datasets/](datasets/) | 模拟业务数据、输入文件和评分参考 |
+| [cases/](cases/) | 案例实现、执行配置和公共办公页面 |
+| [admin/](admin/) | 数据准备、账号和工作区管理 |
+| [suites/](suites/) | 任务执行、证据采集和性能统计 |
+| [evaluation/](evaluation/) | 评分规则和证据复核工具 |
+| [tests/](tests/) | 案例数据、页面和执行流程的自动化测试 |
+
+环境搭建见[部署指南](../../examples/deepagents_ov_context/docs/DEPLOYMENT.md)，任务执行见[测试指南](../../examples/deepagents_ov_context/docs/TESTING.md#4-业务案例与记忆对比)。
