@@ -4,20 +4,50 @@
 
 import asyncio
 import logging
+import ssl
 import time
 from contextlib import suppress
 from uuid import uuid4
 
+import httpx
+import openai
+
 from openviking.retrieve.evidence_retriever import evidence_index_lock, load_index
 from openviking.server.error_mapping import is_not_found_error
 from openviking.server.identity import RequestContext, Role
-from openviking.utils.model_retry import classify_api_error, extract_metric_error_code
+from openviking.storage.errors import EmbeddingConfigurationError
+from openviking.utils.circuit_breaker import CircuitBreakerOpen
+from openviking.utils.model_retry import (
+    _iter_exception_chain,
+    classify_api_error,
+    extract_metric_error_code,
+)
 from openviking_cli.session.user_id import UserIdentifier
 
 logger = logging.getLogger(__name__)
-MAX_ATTEMPTS = 4
+# With 30/60/120/240/300s backoff, the last attempt survives a ten-minute outage.
+MAX_ATTEMPTS = 6
 SCAN_INTERVAL = 30
 REPAIR_BATCH_SIZE = 16
+
+
+def _is_temporary_transport_error(exc: Exception) -> bool:
+    # OpenAIDenseEmbedder wraps SDK errors explicitly. Ignore unrelated exception contexts.
+    cause = exc.__cause__ if type(exc) is RuntimeError else exc
+    if isinstance(cause, CircuitBreakerOpen):
+        return True
+    if not isinstance(cause, (httpx.ConnectError, httpx.TimeoutException, openai.APITimeoutError)):
+        return False
+    if "certificate_verify_failed" in str(cause).lower():
+        return False
+    terminal_errors = (
+        ssl.SSLCertVerificationError,
+        EmbeddingConfigurationError,
+        ValueError,
+        PermissionError,
+        FileNotFoundError,
+    )
+    return not any(isinstance(err, terminal_errors) for err in _iter_exception_chain(cause))
 
 
 async def embed_turn(embedder, text, *, attempts, timeout=None):
@@ -42,6 +72,10 @@ async def embed_turn(embedder, text, *, attempts, timeout=None):
         if error_class == "unknown" and (
             isinstance(exc, (TimeoutError, ConnectionError))
             or code in {"408", "500", "502", "503", "504"}
+            or (
+                code in {"unknown", "timeout", "connection_error"}
+                and _is_temporary_transport_error(exc)
+            )
         ):
             error_class = "transient"
         retry = error_class == "transient" and attempts < MAX_ATTEMPTS
