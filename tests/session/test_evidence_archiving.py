@@ -173,6 +173,49 @@ async def test_repair_does_not_restore_deleted_or_corrected_vectors(monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_embedding_recovers_after_ten_minute_outage_and_reload(monkeypatch):
+    from openviking.models.embedder import base
+    from openviking.retrieve import evidence_embedding as repair
+    from openviking.utils.circuit_breaker import CircuitBreakerOpen
+
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.now))
+    fs = EvidenceFS()
+    fs._get_embedder = lambda ctx: object()
+    chat = session(fs, "outage")
+    uri = "viking://user/alice/.index/evidence.json"
+    refused = RuntimeError("OpenAI API error: Connection error.")
+    call = AsyncMock(side_effect=[refused, CircuitBreakerOpen(), refused, refused, refused])
+    monkeypatch.setattr(base, "embed_compat", call)
+    await chat._append_to_evidence_index(
+        [Message(id="m1", role="user", parts=[TextPart("text")])], chat.uri + "/history/a"
+    )
+    for now in range(30, 600, 30):
+        clock.now = now
+        await repair.repair_embeddings(fs, uri, chat.ctx)
+    assert call.await_count == 5
+    index = await load_index(fs, uri, chat.ctx)
+    assert index.embedding_diagnostics()["pending_embedding"] == 1
+
+    # A restarted worker sees only the persisted snapshot and the restored provider.
+    restarted = EvidenceFS()
+    restarted.files = fs.files.copy()
+    restarted._get_embedder = lambda ctx: object()
+    recovered = AsyncMock(return_value=SimpleNamespace(dense_vector=[1.0, 0.0]))
+    monkeypatch.setattr(base, "embed_compat", recovered)
+    for now in range(600, 910, 30):
+        clock.now = now
+        await repair.repair_embeddings(restarted, uri, chat.ctx)
+    recovered.assert_awaited_once()
+    final = await load_index(restarted, uri, chat.ctx)
+    assert final.embedding_diagnostics()["vector_coverage"] == 1.0
+    assert next(iter(final._turn_by_id.values()))["embedding_state"] == {
+        "status": "ready",
+        "attempts": 6,
+    }
+
+
+@pytest.mark.asyncio
 async def test_repair_stops_at_persisted_attempt_limit(monkeypatch):
     from openviking.models.embedder import base
     from openviking.retrieve.evidence_embedding import MAX_ATTEMPTS, repair_embeddings

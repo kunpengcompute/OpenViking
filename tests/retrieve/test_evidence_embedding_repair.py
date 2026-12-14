@@ -4,10 +4,13 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
+import openai
 import pytest
 
 from openviking.models.embedder import base
 from openviking.retrieve import evidence_embedding as repair
+from openviking.utils.circuit_breaker import CircuitBreakerOpen
 
 
 @pytest.mark.asyncio
@@ -27,7 +30,10 @@ async def test_empty_embedding_is_terminal_and_does_not_persist_provider_text(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("attempts,status,next_retry", [(1, "pending", 1030), (4, "failed", None)])
+@pytest.mark.parametrize(
+    "attempts,status,next_retry",
+    [(1, "pending", 1030), (4, "pending", 1240), (5, "pending", 1300), (6, "failed", None)],
+)
 async def test_transient_embedding_retries_stop_at_attempt_limit(
     monkeypatch, attempts, status, next_retry
 ):
@@ -45,6 +51,30 @@ async def test_transient_embedding_retries_stop_at_attempt_limit(
         "next_retry_at": next_retry,
     }
     assert "secret-token" not in str(state)
+
+
+@pytest.mark.asyncio
+async def test_evidence_transport_errors_do_not_override_terminal_errors(monkeypatch):
+    timeout = RuntimeError("OpenAI API error: Request timed out.")
+    timeout.__cause__ = openai.APITimeoutError(
+        request=httpx.Request("POST", "https://test.invalid")
+    )
+    connect = httpx.ConnectError("All connection attempts failed")
+    invalid = RuntimeError("bad request")
+    invalid.status_code = 400
+    invalid.__cause__ = connect
+    for exc, expected in [
+        (timeout, "pending"),
+        (connect, "pending"),
+        (httpx.ReadTimeout(""), "pending"),
+        (CircuitBreakerOpen("Circuit breaker is OPEN"), "pending"),
+        (invalid, "failed"),
+        (httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED]"), "failed"),
+        (RuntimeError("unexpected"), "failed"),
+    ]:
+        monkeypatch.setattr(base, "embed_compat", AsyncMock(side_effect=exc))
+        _, state = await repair.embed_turn(object(), "message", attempts=1)
+        assert state["status"] == expected, type(exc).__name__
 
 
 @pytest.mark.asyncio
