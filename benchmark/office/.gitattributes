@@ -1,0 +1,12 @@
+tasks/*/*.md text eol=lf
+datasets/mail/*.json text eol=lf
+datasets/ppt_update/edit_slide.txt text eol=lf
+datasets/reqdoc_generation/inputs/*.md text eol=lf
+datasets/reqdoc_generation/inputs/*.json text eol=lf
+datasets/reqdoc_generation/inputs/*.py text eol=lf
+datasets/reqdoc_generation/inputs/prototype.pdf -text
+benchmark.json text eol=lf
+cases/*/spec.json text eol=lf
+cases/*/execution.json text eol=lf
+evaluation/policy.json text eol=lf
+evaluation/AI_REVIEW_PROMPT.md text eol=lf

@@ -14,11 +14,17 @@ import secrets
 import subprocess
 from pathlib import Path
 
-from benchmark.office.tasks import CASES, DEFAULT_ANCHORS, render_task
+from benchmark.office.tasks import (
+    CASES,
+    DEFAULT_ANCHORS,
+    PHASES,
+    render_task,
+    task_path,
+)
 from benchmark.paths import OFFICE_ROOT
 
 PACKAGE = "benchmark.office"
-REQUIRED = (
+RUNTIME_REQUIRED = (
     "admin/mail.py",
     "cases/page_layer.py",
     "cases/portal/data.py",
@@ -29,16 +35,37 @@ REQUIRED = (
     "datasets/timesheet/catalog.py",
     "cases/timesheet/ui.js",
     "cases/timesheet/ui.css",
-    "cases/mail/data.py",
+    "cases/schedule/data.py",
+)
+MAIL_REQUIRED = (
+    "cases/mail/spec.json",
+    "cases/mail/execution.json",
+    "datasets/mail/data.py",
+    "datasets/mail/H.json",
+    "datasets/mail/Q.json",
+    "tasks/mail/H.md",
+    "tasks/mail/Q.md",
+    "suites/mail/review.py",
     "suites/run.py",
     "suites/common/evidence.py",
     "evaluation/AI_REVIEW_PROMPT.md",
     "evaluation/collect.py",
+    "evaluation/scoring.py",
     "evaluation/policy.json",
-    "cases/schedule/data.py",
-    *(f"tasks/{case}/{phase}.md" for case in CASES for phase in ("H", "Q")),
+)
+REQUIRED = (
+    *RUNTIME_REQUIRED,
+    *MAIL_REQUIRED,
+    "cases/mail/data.py",
+    *sorted(
+        {
+            str(task_path(case, phase).relative_to(OFFICE_ROOT))
+            for case in CASES
+            if case != "mail"
+            for phase in PHASES
+        }
+    ),
     "datasets/schedule/data.py",
-    "datasets/mail/data.py",
     "datasets/timesheet/data.py",
     "datasets/ppt_update/modify_test.pptx",
     "datasets/reqdoc_generation/oracle.json",
@@ -57,9 +84,9 @@ REQUIRED = (
 )
 
 
-def check(source: Path | None = None) -> dict:
+def _check_assets(source: Path | None, required: tuple[str, ...]) -> dict:
     folder = source if source is not None else OFFICE_ROOT
-    missing = [name for name in REQUIRED if not (folder / name).is_file()]
+    missing = [name for name in required if not (folder / name).is_file()]
     if missing:
         raise ValueError(
             "Office case assets are missing. Deploy the matching case package under "
@@ -73,8 +100,16 @@ def check(source: Path | None = None) -> dict:
     }
 
 
+def check(source: Path | None = None, *, case: str | None = None) -> dict:
+    required = (*RUNTIME_REQUIRED, *MAIL_REQUIRED) if case == "mail" else REQUIRED
+    return _check_assets(source, required)
+
+
+def check_runtime() -> dict:
+    return _check_assets(None, RUNTIME_REQUIRED)
+
+
 def load(name: str):
-    check()
     return importlib.import_module(f"{PACKAGE}.{name}")
 
 
@@ -129,8 +164,9 @@ def mail_account(args: argparse.Namespace) -> dict:
 
 
 def prepare(args: argparse.Namespace) -> dict:
+    case = getattr(args, "case", None)
+    check(case=case)
     data = load("cases.portal.data")
-    mail = load("cases.mail.data")
     # Validate private inputs before creating a workspace. Each mail workspace
     # requires an administrator-provisioned, separate IMAP account.
     settings = None
@@ -150,7 +186,14 @@ def prepare(args: argparse.Namespace) -> dict:
                     raise ValueError("Use a separate IMAP account for each workspace")
     if args.output.exists():
         raise FileExistsError("Choose a new output file")
-    case = getattr(args, "case", None)
+    dataset = load(f"datasets.{case}.data") if case == "mail" else None
+    legacy_mail = load("cases.mail.data") if dataset is None else None
+    goals = dataset.goals(args.phase) if dataset is not None else None
+    mail_read = (
+        {"version": dataset.VERSION, "phase": args.phase, "target_count": len(goals)}
+        if dataset is not None
+        else legacy_mail.metadata(args.phase)
+    )
     page_url = getattr(args, "page_url", "http://127.0.0.1:19482")
     anchor = args.anchor or (DEFAULT_ANCHORS[case][args.phase] if case else None)
     task_text = None
@@ -164,23 +207,17 @@ def prepare(args: argparse.Namespace) -> dict:
         spec = load("cases.schedule.resource_six_case").prepare(
             args.registry, args.namespace, page_url
         )
+    elif case == "mail":
+        spec = data.provision(args.registry, args.namespace, anchor=anchor, mail_read=mail_read)
     else:
         spec = data.provision(args.registry, args.namespace, anchor=anchor)
     config_path = args.registry / f"{args.namespace}.json"
     config = json.loads(config_path.read_text())
-    config["mail_read"] = mail.metadata(args.phase)
-    goals = None
+    config["mail_read"] = mail_read
     if case:
         config.update(task_case=case, task_phase=args.phase)
-        if case == "mail":
-            dataset = load("datasets.mail.data")
+        if dataset is not None:
             config.update(mail_ready=settings is not None, task_version=dataset.VERSION)
-            config["mail_read"] = {
-                "version": dataset.VERSION,
-                "phase": args.phase,
-                "target_count": len(dataset.goals(args.phase)),
-            }
-            goals = dataset.goals(args.phase)
         elif case == "timesheet":
             dataset = load("datasets.timesheet.data")
             config["task_version"] = dataset.VERSION
@@ -193,9 +230,9 @@ def prepare(args: argparse.Namespace) -> dict:
         mail_result = load("admin.mail").seed(
             settings,
             "history" if args.phase == "H" else "target",
-            load("datasets.mail.data").fixture(settings["username"], args.phase)
-            if case == "mail"
-            else mail.fixture(settings["username"]),
+            dataset.fixture(settings["username"], args.phase)
+            if dataset is not None
+            else legacy_mail.fixture(settings["username"]),
         )
         private_folder = args.registry / "office-private"
         private_folder.mkdir(mode=0o700, exist_ok=True)
@@ -211,8 +248,8 @@ def prepare(args: argparse.Namespace) -> dict:
             "goals": goals,
             "reference": spec,
             "mail_task": task_text
-            if case == "mail"
-            else mail.task(config)
+            if dataset is not None
+            else legacy_mail.task(config)
             if case is None
             else None,
             "mail_import": mail_result,
@@ -237,6 +274,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     asset_check = commands.add_parser("check")
     asset_check.add_argument("--source", type=Path, help="Check a case package before installation")
+    asset_check.add_argument("--case", choices=("mail",), help="Check only this case")
     account = commands.add_parser("mail-account")
     account.add_argument("--mail-root", type=Path, required=True)
     account.add_argument("--namespace", required=True)
@@ -261,7 +299,7 @@ def main() -> None:
         parser.error("namespace must be 1-80 lowercase letters, digits or hyphens")
     try:
         if args.command == "check":
-            result = check(args.source)
+            result = check(args.source, case=args.case)
         elif args.command == "mail-account":
             result = mail_account(args)
         elif args.command == "prepare":

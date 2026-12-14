@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -12,12 +13,13 @@ import tempfile
 import time
 from pathlib import Path
 
+from benchmark.office.tasks import CASES
+
 from .files_config import write_json
 from .policy import acceptance_policy
 
-EXPERIMENT = re.compile(
-    r"office-auto--(schedule|timesheet|mail|ppt_update|reqdoc_generation)--([HQ])"
-)
+BENCHMARK_CASES = (*CASES, "ppt_update", "reqdoc_generation")
+EXPERIMENT = re.compile(rf"office-auto--({'|'.join(BENCHMARK_CASES)})--([HQ])")
 
 
 class RunAudit:
@@ -41,11 +43,8 @@ class RunAudit:
 
             spec, _ = load_case()
             self.reference["spec"] = spec
-        elif case in {"mail", "timesheet"}:
-            from benchmark.office.datasets.mail import data as mail_data
-            from benchmark.office.datasets.timesheet import data as timesheet_data
-
-            dataset = mail_data if case == "mail" else timesheet_data
+        elif case in ("mail", "timesheet"):
+            dataset = importlib.import_module(f"benchmark.office.datasets.{case}.data")
             self.reference.update(targets=dataset.goals(phase), dataset_version=dataset.VERSION)
         write_json(
             folder / "manifest.json",
@@ -79,13 +78,14 @@ class RunAudit:
         row = {"elapsed_seconds": elapsed_seconds, "event": event, **fields}
         try:
             files = {}
+            case = self.case
             suffixes = {
                 "ppt_update": {".pptx"},
                 "reqdoc_generation": {".md", ".json", ".py"},
                 "mail": {".txt"},
                 "timesheet": {".png", ".txt"},
                 "schedule": set(),
-            }[self.case]
+            }[case]
             for directory in ("output", "tmp"):
                 root = self.workspace / directory
                 if root.is_symlink():
@@ -117,15 +117,14 @@ class RunAudit:
                         self.cache[str(relative)] = cached
                     files[str(relative)] = cached[1]
             row.update(files=files, business=self.business())
-            if self.case == "mail":
-                from benchmark.office.datasets.mail.data import goals
+            if case == "mail":
                 from examples.deepagents_ov_context.chat.artifacts import (
                     FileArtifact,
                     valid_artifact_name,
                 )
 
                 published = {}
-                for target in goals(self.phase):
+                for target in self.reference["targets"]:
                     name = target["filename"]
                     receipt = self.workspace / (name + ".artifact.json")
                     path = self.workspace / name
@@ -161,7 +160,7 @@ def create_audit(data_dir: Path, session, run) -> RunAudit | None:
         return None
     case, phase = match.groups()
     reference = {}
-    if case in {"schedule", "timesheet", "mail"}:
+    if case in CASES:
         from benchmark.office.cases.portal.app import OfficePortal
         from benchmark.office.cases.schedule.resource_case import inventory as calendar
         from benchmark.office.cases.timesheet.data import inventory as worklogs

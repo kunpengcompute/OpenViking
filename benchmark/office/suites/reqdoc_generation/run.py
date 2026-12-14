@@ -18,6 +18,7 @@ from benchmark.office.suites.common.execution import load_execution_profile
 from benchmark.office.suites.common.files_config import write_json
 from benchmark.office.suites.common.memory_inventory import memory_leaves
 from benchmark.office.suites.common.policy import acceptance_policy
+from benchmark.office.suites.common.validation import check_session, check_trace, configure
 from examples.deepagents_ov_context.chat.prompts import chat_base_prompt
 from openviking_cli.client.http import AsyncHTTPClient
 from openviking_cli.client.identity import OVIdentity
@@ -168,6 +169,16 @@ async def run(args):
         raise ValueError("H uses the standard current middleware profile")
     if phase == "Q" and mode not in {"ordinary", "baseline"}:
         raise ValueError("Q mode must be ordinary or baseline")
+    if getattr(args, "validate_config", False):
+        configure(execution, "reqdoc_generation", mode, spec=args.spec, peer=args.peer)
+        if mode == "ordinary" and args.recall_retry_attempts not in (
+            None,
+            execution["memory_recall_retry_attempts"],
+        ):
+            raise ValueError("Configured recall retry count differs from the fixed case")
+        args.recall_retry_attempts = execution["memory_recall_retry_attempts"]
+    elif args.recall_retry_attempts is None:
+        args.recall_retry_attempts = 2
     p = root / spec["phases"][phase]["prompt"]
     prompt = p.read_text()
     if hashlib.sha256(p.read_bytes()).hexdigest() != spec["phases"][phase]["sha256"]:
@@ -239,6 +250,8 @@ async def run(args):
             session = r.json()
             sid = session["session_id"]
             write_json(args.output / "session.json", session)
+            if getattr(args, "validate_config", False):
+                check_session(session, "reqdoc_generation", mode, args.output)
             metadata = {}
             initialized = {}
             if sdk:
@@ -338,6 +351,8 @@ async def run(args):
             evidence = await client.get(f"/api/sessions/{sid}/runs/{rid}/benchmark/evidence")
             evidence.raise_for_status()
             write_json(args.output / "evidence.json", evidence.json())
+            if getattr(args, "validate_config", False) and trace["statistics"]["status"] == "done":
+                check_trace(trace, mode, args.output)
             print(json.dumps({"execution": result["statistics"]}, ensure_ascii=False), flush=True)
             gate.finish()
         if not sdk:
@@ -406,6 +421,7 @@ async def run(args):
 
 def build_parser():
     p = argparse.ArgumentParser()
+    p.add_argument("--validate-config", action="store_true")
     p.add_argument(
         "--spec",
         type=Path,
@@ -415,7 +431,7 @@ def build_parser():
     p.add_argument("--phase", choices=["H", "Q"], default="H")
     p.add_argument("--mode", choices=["current", "ordinary", "baseline"])
     p.add_argument("--expected-memory", type=Path)
-    p.add_argument("--recall-retry-attempts", type=int, choices=range(4), default=2)
+    p.add_argument("--recall-retry-attempts", type=int, choices=range(4))
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--chat-url", required=True)
     p.add_argument("--ov-url", required=True)

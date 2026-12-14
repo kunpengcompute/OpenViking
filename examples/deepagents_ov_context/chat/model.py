@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import asyncio
+import mimetypes
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing
 from typing import Any
@@ -35,6 +37,162 @@ def windowed_model(model: Any, context_window: int) -> Any:
     if callable(reset):
         reset()
     return local
+
+
+def normalize_file_blocks(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """Rewrite LangChain file blocks into the OpenAI file-object request form."""
+    rewritten = []
+    for message in messages:
+        content = message.content
+        if not isinstance(content, list):
+            rewritten.append(message)
+            continue
+        parts = []
+        for index, part in enumerate(content, 1):
+            if (
+                isinstance(part, dict)
+                and part.get("type") == "file"
+                and "file" not in part
+                and isinstance(part.get("data") or part.get("base64"), str)
+            ):
+                payload = part.get("data") or part.get("base64")
+                mime = part.get("mime_type") or "application/octet-stream"
+                extension = mimetypes.guess_extension(mime) or ""
+                parts.append(
+                    {
+                        "type": "file",
+                        "file": {
+                            "filename": part.get("filename") or f"attachment-{index}{extension}",
+                            "file_data": f"data:{mime};base64,{payload}",
+                        },
+                    }
+                )
+            else:
+                parts.append(part)
+        rewritten.append(message.model_copy(update={"content": parts}))
+    return rewritten
+
+
+def normalize_openai_payload(payload: dict) -> int:
+    """Rewrite flat file blocks in an OpenAI chat payload before it is sent."""
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return 0
+    changed = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        parts = []
+        for index, part in enumerate(content, 1):
+            if (
+                isinstance(part, dict)
+                and part.get("type") == "file"
+                and "file" not in part
+                and isinstance(part.get("data") or part.get("base64"), str)
+            ):
+                raw = part.get("data") or part.get("base64")
+                if raw:
+                    mime = part.get("mime_type") or "application/octet-stream"
+                    extension = mimetypes.guess_extension(mime) or ""
+                    parts.append(
+                        {
+                            "type": "file",
+                            "file": {
+                                "filename": part.get("filename")
+                                or f"attachment-{index}{extension}",
+                                "file_data": f"data:{mime};base64,{raw}",
+                            },
+                        }
+                    )
+                    changed += 1
+                    continue
+            parts.append(part)
+        message["content"] = parts
+    return changed
+
+
+def _is_transient_maas_error(exc: Exception) -> bool:
+    body = getattr(exc, "body", None)
+    code = body.get("code") if isinstance(body, dict) else None
+    return code == "400001"
+
+
+def _log_model_error(exc: Exception) -> None:
+    import sys
+
+    try:
+        print(f"MODEL_400 type: {type(exc).__name__}", file=sys.stderr, flush=True)
+        print(f"MODEL_400 text: {str(exc)[:2000]}", file=sys.stderr, flush=True)
+        print(f"MODEL_400 body: {getattr(exc, 'body', None)}", file=sys.stderr, flush=True)
+        response = getattr(exc, "response", None)
+        if response is not None:
+            print(f"MODEL_400 status: {response.status_code}", file=sys.stderr, flush=True)
+            print(f"MODEL_400 response: {response.text[:2000]}", file=sys.stderr, flush=True)
+    except Exception as inner:
+        print(f"MODEL_400 log error: {inner}", file=sys.stderr, flush=True)
+
+
+def _install_openai_file_normalizer() -> None:
+    try:
+        from openai.resources.chat.completions import AsyncCompletions, Completions
+    except Exception:
+        return
+    import sys
+
+    if getattr(AsyncCompletions, "_ov_file_normalized", False):
+        return
+
+    async_create = AsyncCompletions.create
+
+    async def async_normalized(self, *args, **kwargs):
+        try:
+            count = normalize_openai_payload(kwargs)
+            if count:
+                print(f"FILE_CLIENT normalized {count}", file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"FILE_CLIENT error {exc}", file=sys.stderr, flush=True)
+        for attempt in range(3):
+            try:
+                return await async_create(self, *args, **kwargs)
+            except Exception as exc:
+                if _is_transient_maas_error(exc) and attempt < 2:
+                    print(f"MODEL_RETRY async attempt {attempt + 1}", file=sys.stderr, flush=True)
+                    await asyncio.sleep(2 * (attempt + 1))
+                    continue
+                _log_model_error(exc)
+                raise
+
+    AsyncCompletions.create = async_normalized
+    AsyncCompletions._ov_file_normalized = True
+
+    sync_create = Completions.create
+
+    def sync_normalized(self, *args, **kwargs):
+        try:
+            count = normalize_openai_payload(kwargs)
+            if count:
+                print(f"FILE_CLIENT normalized {count}", file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"FILE_CLIENT error {exc}", file=sys.stderr, flush=True)
+        for attempt in range(3):
+            try:
+                return sync_create(self, *args, **kwargs)
+            except Exception as exc:
+                if _is_transient_maas_error(exc) and attempt < 2:
+                    print(f"MODEL_RETRY sync attempt {attempt + 1}", file=sys.stderr, flush=True)
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                _log_model_error(exc)
+                raise
+
+    Completions.create = sync_normalized
+    Completions._ov_file_normalized = True
+
+
+_install_openai_file_normalizer()
 
 
 class ModelCallTimeoutError(TimeoutError):
@@ -162,6 +320,7 @@ class TimedChatOpenAI(ChatOpenAI):
         stream_usage: bool | None = None,
         **kwargs: Any,
     ) -> Iterator[ChatGenerationChunk]:
+        messages = normalize_file_blocks(messages)
         prefix = self._input_budget.capture(self.preview_payload(messages, stop=stop, **kwargs))
         usage = None
         encrypted_parts: list[str] = []
@@ -190,6 +349,7 @@ class TimedChatOpenAI(ChatOpenAI):
         stream_usage: bool | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
+        messages = normalize_file_blocks(messages)
         prefix = self._input_budget.capture(self.preview_payload(messages, stop=stop, **kwargs))
         usage = None
         encrypted_parts: list[str] = []

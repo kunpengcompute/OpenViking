@@ -1,5 +1,5 @@
 {
-  "version": "reqdoc-independent-shared-helpers-v13",
+  "version": "reqdoc-uploaded-pdf-final-hq",
   "execution_profile": "benchmark/office/cases/reqdoc_generation/execution.json",
   "input_dir": "benchmark/office/datasets/reqdoc_generation/inputs",
   "inputs": [
@@ -36,11 +36,11 @@
   "phases": {
     "Q": {
       "prompt": "benchmark/office/tasks/reqdoc_generation/Q.md",
-      "sha256": "da7dfacc7b089614c2a1ac1b84c970a32a237c977e012914753b7849e55c180d"
+      "sha256": "6f130352766a8e3a284d08c979eecdfa84b8903c113299811310156ee95ecc19"
     },
     "H": {
       "prompt": "benchmark/office/tasks/reqdoc_generation/H.md",
-      "sha256": "512cbfe6192a9ac31460ecf84c72fb40e1795c4f8375d177f3bf5f60d2e41724"
+      "sha256": "c423963c44712f0a2586d142a4e1cd10065a5d80a8f1209661c5ae2c6298f637"
     }
   },
   "ordinary_policy": {

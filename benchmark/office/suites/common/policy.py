@@ -10,7 +10,15 @@ from benchmark.paths import OFFICE_ROOT
 
 def acceptance_policy(case: str) -> dict:
     policy = json.loads((OFFICE_ROOT / "evaluation/policy.json").read_text())
-    return {**policy, "case": case, "budget_seconds": policy["budget_seconds"][case]}
+    if case == "mail":
+        spec = json.loads((OFFICE_ROOT / "cases/mail/spec.json").read_text())
+        acceptance = spec["acceptance"]
+        policy["preparation_task_counts"][case] = acceptance["preparation_tasks"]
+        policy["task_count"] = acceptance["task_count"]
+        budget = acceptance["budget_seconds"]
+    else:
+        budget = policy["budget_seconds"][case]
+    return {**policy, "case": case, "budget_seconds": budget}
 
 
 def valid_seconds(value) -> bool:

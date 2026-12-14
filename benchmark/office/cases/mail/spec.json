@@ -1,0 +1,8 @@
+{
+  "case": "mail",
+  "acceptance": {
+    "budget_seconds": 550,
+    "preparation_tasks": 3,
+    "task_count": 6
+  }
+}

@@ -74,3 +74,13 @@ ai-review/
 案例runner发起任务并采集证据，性能汇总脚本统计完整Run耗时和模型usage。Chat仅导出采集结果；任务成功率和分步完成时点通过AI证据复核确认。证据不足的项目保持待核定，按固定分母输出结果范围。
 
 PPT H的业务复核记录格式和执行命令见[案例说明](../cases/ppt_update/README.md)。记忆池完整性、真实召回和模型／输入一致性仍由执行检查保护。
+
+## 单轮评分校验
+
+独立评分器和离线验收必须使用相同的邮件正文比对函数。构造评分证据时，对每一版已发布文件按哈希读取原始字节，调用 `benchmark.office.evaluation.scoring.mail_body_matches(raw, message)`。`message` 包含目标邮件的 `subject` 和 `body`。材料收集器将哈希核对通过的发布版本比对结果写入 `audit/mail-body-checks.json`，以文件名和 SHA-256 区分不同版本。下载、哈希及交付时点单独核实。
+
+`benchmark.office.suites.benchmark check-review` 先核对运行身份与配置，再执行 `evaluation.scoring.score_review`。每轮提供六条 `tasks`。若 PPT 还提供十二条 `edit_checkpoints`，须保留每条编辑的原始字段，六条任务的状态和完成时间须与两项编辑的合并结果一致。资料生成提供 `checkpoints`，按规格中的 27 个 ID 验证并按章等权计分。
+
+每条记录包含唯一 `id`、`content_status` 与 `status`（`pass`、`fail` 或 `pending`）。Q 另提供 `time_status`（`in_budget`、`late` 或 `pending`）、`time_kind` 和 `completed_by_seconds`。时间证据类型按评分提示词第 6 节填写。若只有预算后的正确快照，须保留上界并标记待核定。H 门禁不使用 Q 的时间预算。
+
+结果中的 `points` 为已证实通过的分数，`upper_bound` 包含待核定项，`pending` 为待核定项数。回执如提供 `points` 或 `total_score`，必须与逐项计算值一致。遇到矛盾时校验报错，禁止直接覆盖原始评分。复核理由和证据仍需由评分方完成。

@@ -157,7 +157,7 @@
     },
     "H": {
       "prompt": "benchmark/office/tasks/ppt_update/H.md",
-      "prompt_sha256": "1be86b8287531e95b37ef0f82b1cf571c1853dba629f21dcc85db2d9de88bdb7",
+      "prompt_sha256": "618d839bc516a11c83cae35865afb2d8a65bc32457eabcd21908ed0ce200dda4",
       "tasks": [
         {
           "id": "PPT-01.1",

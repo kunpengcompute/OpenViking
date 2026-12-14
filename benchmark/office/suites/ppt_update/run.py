@@ -22,6 +22,12 @@ from benchmark.office.suites.common.execution import load_execution_profile
 from benchmark.office.suites.common.files_config import write_json
 from benchmark.office.suites.common.memory_inventory import memory_leaves
 from benchmark.office.suites.common.policy import acceptance_policy
+from benchmark.office.suites.common.validation import (
+    check_session,
+    check_trace,
+    configure,
+    prepare_ordinary_session,
+)
 from openviking_cli.client.http import AsyncHTTPClient
 from openviking_cli.client.identity import OVIdentity
 
@@ -49,6 +55,8 @@ async def run(args):
         raise ValueError("Q uses baseline or ordinary mode")
     if args.phase == "Q" and args.mode == "ordinary" and not args.expected_memory:
         raise ValueError("Q ordinary requires --expected-memory from H")
+    if getattr(args, "validate_config", False):
+        configure(execution, "ppt_update", args.mode, spec=args.spec, peer=args.peer)
     prompt = (root / phase["prompt"]).read_text()
     assert hashlib.sha256(prompt.encode()).hexdigest() == phase["prompt_sha256"]
     case_contract = CaseContract.from_case(spec)
@@ -133,6 +141,10 @@ async def run(args):
             session = created.json()
             sid = session["session_id"]
             write_json(args.output / "session.json", session)
+            if getattr(args, "validate_config", False):
+                check_session(session, "ppt_update", args.mode, args.output)
+                if args.phase == "H":
+                    await prepare_ordinary_session(sdk, identity, sid)
             write_json(
                 args.output / "condition.json",
                 {
@@ -228,6 +240,8 @@ async def run(args):
             evidence = await client.get(f"/api/sessions/{sid}/runs/{run_id}/benchmark/evidence")
             evidence.raise_for_status()
             write_json(args.output / "evidence.json", evidence.json())
+            if getattr(args, "validate_config", False) and trace["statistics"]["status"] == "done":
+                check_trace(trace, args.mode, args.output)
             print(
                 json.dumps(
                     {
@@ -266,6 +280,7 @@ async def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--validate-config", action="store_true")
     parser.add_argument(
         "--spec", type=Path, default=Path("benchmark/office/cases/ppt_update/spec.json")
     )

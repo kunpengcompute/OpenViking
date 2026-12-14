@@ -1,7 +1,18 @@
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.14
+  # Install the pinned wheel without cloning the hook repository in CI.
+  - repo: local
     hooks:
       - id: ruff
-        args: [ --fix ]
+        name: ruff
+        language: python
+        additional_dependencies: &ruff_deps [ruff==0.14.14]
+        types_or: &ruff_types [python, pyi, jupyter]
+        entry: ruff check --force-exclude --fix
+        require_serial: true
       - id: ruff-format
+        name: ruff format
+        language: python
+        additional_dependencies: *ruff_deps
+        types_or: *ruff_types
+        entry: ruff format --force-exclude
+        require_serial: true

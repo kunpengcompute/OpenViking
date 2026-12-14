@@ -1,6 +1,7 @@
 """Run one office benchmark case through the existing Chat HTTP/SSE API."""
 
 import argparse
+import asyncio
 import hashlib
 import json
 import urllib.request
@@ -10,7 +11,13 @@ from zoneinfo import ZoneInfo
 
 from benchmark.office.suites.common.execution import load_execution_profile
 from benchmark.office.suites.common.policy import acceptance_policy
-from benchmark.office.tasks import CASES, PHASES, render_task
+from benchmark.office.suites.common.validation import (
+    check_session,
+    check_trace,
+    configure,
+    prepare_browser_session,
+)
+from benchmark.office.tasks import CASES, PHASES, render_task, task_path
 from benchmark.paths import OFFICE_ROOT, RESULT_ROOT
 
 
@@ -33,6 +40,9 @@ def main():
     parser.add_argument("--case", required=True, choices=CASES)
     parser.add_argument("--phase", choices=PHASES, help="Defaults to the prepared workspace phase")
     parser.add_argument("--workspace", required=True)
+    parser.add_argument("--validate-config", action="store_true")
+    parser.add_argument("--ov-url")
+    parser.add_argument("--ov-key", type=Path)
     parser.add_argument("--user", help="OV memory user shared by H and Q (defaults to workspace)")
     parser.add_argument("--registry", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=RESULT_ROOT / "office/cases")
@@ -44,8 +54,18 @@ def main():
 
     config = OfficePortal(args.registry).config(args.workspace)
     phase, query = task_for_workspace(args.case, args.phase, args.workspace, args.page_url, config)
+    if args.validate_config:
+        if (phase == "H") != (args.mode == "current"):
+            parser.error("Validation requires H current or Q baseline/ordinary")
+        if phase == "H" and not (args.ov_url and args.ov_key):
+            parser.error("Validation H requires --ov-url and --ov-key")
+    template_path = task_path(args.case, phase)
     profile_path = OFFICE_ROOT / "cases" / args.case / "execution.json"
     execution = load_execution_profile(profile_path)
+    if args.validate_config:
+        configure(execution, args.case, args.mode)
+    elif args.case == "mail" and args.mode == "ordinary":
+        execution["memory_extraction"] = False
 
     def api(path, body=None):
         request = urllib.request.Request(
@@ -60,7 +80,8 @@ def main():
     if any((s.get("last_run") or {}).get("status") == "running" for s in sessions):
         raise RuntimeError("Chat is busy")
     with api("/api/execution-profiles") as response:
-        if not json.load(response).get("benchmark_evidence"):
+        meta = json.load(response)
+        if not meta.get("benchmark_evidence"):
             raise RuntimeError("Chat must support benchmark evidence capture")
     stamp = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d-%H%M%S")
     out = args.output / (args.case + "-" + args.mode + "-" + stamp)
@@ -88,13 +109,28 @@ def main():
         session = json.load(response)
     sid = session["session_id"]
     (out / "session.json").write_text(json.dumps(session, ensure_ascii=False, indent=2))
+    if args.validate_config:
+        check_session(session, args.case, args.mode, out)
+        if phase == "H":
+            if meta["ov_url"].rstrip("/") != args.ov_url.rstrip("/"):
+                raise ValueError("Chat and H preparation must use the same OV server")
+            asyncio.run(
+                prepare_browser_session(
+                    args.ov_url,
+                    args.ov_key,
+                    meta["account_id"],
+                    user_id,
+                    f"office-{args.case}-agent",
+                    sid,
+                )
+            )
     (out / "condition.json").write_text(
         json.dumps(
             {
                 "case": args.case,
                 "phase": phase,
                 "task_version": config["task_version"],
-                "task_template": f"benchmark/office/tasks/{args.case}/{phase}.md",
+                "task_template": str(template_path.relative_to(OFFICE_ROOT.parent.parent)),
                 "query_sha256": hashlib.sha256(query.encode()).hexdigest(),
                 "workspace": args.workspace,
                 "user_id": user_id,
@@ -161,6 +197,8 @@ def main():
         (out / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
     if not terminal or terminal["event"] != "done":
         raise RuntimeError("Run did not complete; evidence retained")
+    if args.validate_config:
+        check_trace(trace, args.mode, out)
     print("Evidence:", out)
 
 

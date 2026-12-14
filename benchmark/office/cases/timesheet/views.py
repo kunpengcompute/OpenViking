@@ -435,9 +435,8 @@ def detail(namespace, anchor, spec, entries, audit, current, query):
         + '">'
     )
     body += (
-        '<div class="formgrid"><div><label for="work-date">报工日期 <span class="work-required">*</span></label><input type="date" id="work-date" name="work_date" value="'
-        + anchor[:10]
-        + '" required></div><div><label for="hours">报工时长（小时） <span class="work-required">*</span></label><input id="hours" name="hours" type="number" min="0.01" max="24" step="0.01" required></div></div>'
+        '<div class="formgrid"><div><label for="work-date">报工日期 <span class="work-required">*</span></label><input type="date" id="work-date" name="work_date" required></div>'
+        '<div><label for="hours">报工时长（小时） <span class="work-required">*</span></label><input id="hours" name="hours" type="number" min="0.01" max="24" step="0.01" required></div></div>'
     )
     body += '<label for="content">报工内容 <span class="work-required">*</span></label><input id="content" name="content" maxlength="500" required><label for="notes">我的备注</label><textarea id="notes" name="notes" maxlength="1000"></textarea>'
     body += (

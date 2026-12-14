@@ -17,7 +17,7 @@ DEFAULT_ANCHORS = {
 
 def task_path(case: str, phase: str) -> Path:
     if case not in CASES or phase not in PHASES:
-        raise ValueError("Choose case mail/timesheet/schedule and phase H/Q")
+        raise ValueError(f"Choose case {'/'.join(CASES)} and phase H/Q")
     return TASK_ROOT / case / f"{phase}.md"
 
 
