@@ -51,7 +51,7 @@ git -C "$OV_REPO" diff --check
 git -C "$OV_REPO" status --porcelain --untracked-files=all
 ```
 
-确认 HEAD 与上述基线一致，且所有检查成功后再安装。应用后、安装前按 `git status` 输出逐文件核对，` M` 表示修改，`??` 表示新增。仅运行 `git diff --stat` 会漏掉未跟踪的新文件。该文件是合并后的差异补丁，使用 `git apply`；不需要逐个 cherry-pick PR 提交。保存基线 commit 和补丁 SHA-256。
+确认 HEAD 与上述基线一致，且所有检查成功后再安装。应用后、安装前按 `git status` 输出逐文件核对，第二列的 `M` 表示工作区有未暂存的修改，`??` 表示新增。仅运行 `git diff --stat` 会漏掉未跟踪的新文件。该文件是合并后的差异补丁，使用 `git apply`；不需要逐个 cherry-pick PR 提交。保存基线 commit 和补丁 SHA-256。
 
 ### 安装依赖和 NLP 模型
 
