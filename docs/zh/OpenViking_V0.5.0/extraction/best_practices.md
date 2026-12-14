@@ -26,11 +26,15 @@
 
 ### 从 v0.5.0 基线应用补丁
 
-准备 Python 3.11+、Git、Rust/Cargo（至少 1.91.1）、CMake 和 C/C++ 构建工具。补丁位于本交付仓库的 [patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch)，对应 [PR #23](https://gitcode.com/boostkit/OpenViking/pull/23)，源提交为 `d76f7c580ddf92a3b1b2f88219a46192b8e07c50`。
+准备 Python 3.11 及配套开发头文件和库、Git、Rust/Cargo（至少 1.91.1）、CMake、Make 和 C/C++ 编译器。在 openEuler 24.03 上使用系统 Python 3.11 时，可先执行以下命令。若使用自装 Python，请安装与解释器版本匹配的开发包，否则 CMake 可能找不到 `Python.h` 和 `libpython`。
 
-补丁包含 PR 的最终实现、测试、可选 NLP 依赖、LoCoMo 导入调整及特性文档，另补齐官方基线 benchmark 与 SDK 的两处兼容性修复，共 53 个文件：导入通过 `options.created_at` 保留消息时间，QA 同时支持字典和对象形式的检索结果，避免已召回记忆被跳过。目标为官方 `v0.5.0` 标签，commit 为 `20f9c11362ad16193b0daa4a414e1095061af427`。补丁不包含 CacheFS、QueueFS 或 PathLock 实现修改。将补丁保存在待安装源码目录之外，再执行：
+```bash
+sudo dnf install -y python3 python3-devel python3-pip git cmake make gcc gcc-c++
+```
 
-已经包含 PR #23 的代码不能再次应用同一补丁；请在下述干净的官方基线上应用。
+[记忆抽取补丁](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch) 以 [PR #23](https://gitcode.com/boostkit/OpenViking/pull/23) 为基础，包含中文事实抽取修复、LoCoMo 时间戳与检索结果兼容处理、[OpenClaw 原文证据工具](https://gitcode.com/boostkit/OpenViking/pull/58)、[原文向量补偿修复](https://gitcode.com/boostkit/OpenViking/pull/59)及相关测试和文档。补丁不包含 CacheFS、QueueFS 或 PathLock 实现修改。
+
+目标为官方 `v0.5.0` 标签，commit 为 `20f9c11362ad16193b0daa4a414e1095061af427`。补丁共涉及 **70 个文件（37 个修改、33 个新增）**。将补丁保存在待安装源码目录之外，在干净的官方基线上执行以下命令。已经包含 PR #23 的代码不能再次应用同一补丁。
 
 ```bash
 export BENCH_ROOT="$HOME/ov-extraction-bench"
@@ -44,18 +48,20 @@ git -C "$OV_REPO" rev-parse HEAD
 git -C "$OV_REPO" apply --check "$EXTRACTION_PATCH"
 git -C "$OV_REPO" apply "$EXTRACTION_PATCH"
 git -C "$OV_REPO" diff --check
-git -C "$OV_REPO" diff --stat
+git -C "$OV_REPO" status --porcelain --untracked-files=all
 ```
 
-确认 HEAD 与上述基线一致，且所有检查成功后再安装。该文件是合并后的差异补丁，使用 `git apply`；不需要逐个 cherry-pick PR 提交。保存基线 commit 和补丁 SHA-256。
+确认 HEAD 与上述基线一致，且所有检查成功后再安装。应用后、安装前按 `git status` 输出逐文件核对，` M` 表示修改，`??` 表示新增。仅运行 `git diff --stat` 会漏掉未跟踪的新文件。该文件是合并后的差异补丁，使用 `git apply`；不需要逐个 cherry-pick PR 提交。保存基线 commit 和补丁 SHA-256。
 
 ### 安装依赖和 NLP 模型
+
+以下版本组合适用于 Python 3.11。中文模型 `zh_core_web_lg` 和 `zh_core_web_sm` 都需要 `spacy-pkuseg`。在新虚拟环境中一起安装分词包和 NumPy，避免混用不同二进制接口的版本。遇到 `spacy-pkuseg not installed` 或 `numpy.dtype size changed` 时，按下列版本重建独立环境并复查模型加载。
 
 ```bash
 python3 -m venv "$BENCH_ROOT/venv"
 source "$BENCH_ROOT/venv/bin/activate"
 python -m pip install -U pip
-OV_REQUIRE_RAGFS_BUILD=1 python -m pip install -v -e "${OV_REPO}[deterministic]" 'spacy==3.8.18'
+OV_REQUIRE_RAGFS_BUILD=1 python -m pip install -v -e "${OV_REPO}[deterministic]" 'spacy==3.8.18' 'spacy-pkuseg==1.0.2' 'numpy==1.26.4'
 
 python -m pip install \
   https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl \
@@ -63,10 +69,16 @@ python -m pip install \
 
 python -c 'import openviking; print(openviking.__file__)'
 python -c 'import spacy; print(spacy.__version__); print(spacy.load("en_core_web_lg").meta["version"]); print(spacy.load("zh_core_web_lg").meta["version"])'
-openviking-server init
+python -m pip check
 ```
 
 这里固定设计文档中的 spaCy 3.8.18、英文/中文模型 3.8.0。模型缺失时实现会告警并降级到规则，性能验收前应确认两种模型都能加载。源码安装需要构建官方基线的原生扩展；`OV_REQUIRE_RAGFS_BUILD=1` 要求构建成功，不要设置 `OV_SKIP_RAGFS_BUILD=1`。
+
+如果保留默认小模型配置，将上述下载地址和加载命令中的 `_lg` 全部换为 `_sm`，并同步调整下文的 `spacy_model_en` 和 `spacy_model_zh`。
+
+### 初始化配置
+
+**仅在首次部署且没有已有配置时执行 `openviking-server init`。** 该命令可能重写 `~/.openviking/ov.conf`，重置自定义 embedding 地址并删除请求参数。已有环境请跳过初始化，先备份实际使用的 `ov.conf`，再按下文合并配置，核对 `embedding.dense` 下的 `api_base`、`input`、`query_param` 和 `document_param`。
 
 ### 准备模型服务
 
@@ -76,7 +88,7 @@ openviking-server init
 
 ### 服务端配置
 
-在初始化生成的 `ov.conf` 中合并以下配置，保留所需的其他设置。`<...>` 必须替换为实际值；JSON 不自动展开 shell 环境变量。`storage.workspace` 使用独立的绝对路径。示例采用仅本机访问的 trusted 测试服务。
+在服务实际使用的 `ov.conf` 中合并以下配置，保留所需的其他设置。`<...>` 必须替换为实际值；JSON 不自动展开 shell 环境变量。`storage.workspace` 使用独立的绝对路径。示例采用仅本机访问的 trusted 测试服务。
 
 ```json
 {
@@ -218,7 +230,7 @@ jq '.result | {n_evidence,evidence,facts,diagnostics}' "$CASE_OUT/evidence.json"
 
 检查证据包含输入原文、来源与用户一致，事实中的事件日期为 2023-05-07，返回原文数不超过 `top_k`。开关开启不代表每个问题都有相应通道贡献，应同时核对 `diagnostics`。接口返回证据及事实，调用方负责构建提示并请求回答模型，不会由接口直接生成答案。
 
-原文索引位于 `viking://user/{user_id}/.index/evidence.json`。`diagnostics.embeddings` 提供总数、就绪数、缺失数、覆盖率及 pending/failed 数。暂时向量错误后台每 30 秒扫描并退避补偿，包括首次调用最多尝试 4 次；永久输入、认证或额度错误保留失败状态。历史缺失向量没有补偿状态时不会自动回填。
+原文索引位于 `viking://user/{user_id}/.index/evidence.json`。`diagnostics.embeddings` 提供总数、就绪数、缺失数、覆盖率及 pending/failed 数。连接故障、超时或临时熔断时，原文向量进入 `pending`。后台每 30 秒扫描，按 30、60、120、240、300 秒退避，含首次调用最多尝试 6 次。服务重启后继续处理 `pending`。达到上限或遇到永久输入、认证或额度错误时标记为 `failed`，已有 `failed` 记录不会自动恢复。历史缺失向量没有补偿状态时不会自动回填。
 
 删除会话沿用 `DELETE /api/v1/sessions/{session_id}`；修正单个纯文本消息使用 `PUT /api/v1/sessions/{session_id}/messages/{message_id}`，请求体为 `{"content":"修正后的内容"}`。清理失败时按响应重试同一请求，不把部分完成当作成功；会话正在提交时，修正可能返回冲突。
 
@@ -238,11 +250,13 @@ jq '.result | {n_evidence,evidence,facts,diagnostics}' "$CASE_OUT/evidence.json"
 
 ### 确定对照口径和数据范围
 
-设计文档的主流程只切换抽取方式，两组都使用 `find` 检索。这样观察到的是候选抽取变化及其生成记忆对问答的影响。
+性能验收建议同时报告两组配对实验。下表固定 `find` 检索，只切换抽取方式，衡量生成的记忆卡在当前检索预算下的问答表现。另按[验证检索融合与保留测试产物](#验证检索融合与保留测试产物)让两组都使用 `find_evidence`，对照原文检索下的结果。
+
+`find(limit=50)` 最多召回 50 张记忆卡。答题脚本在重排后按整卡累加字符，超出剩余预算就跳过该卡并继续检查下一张。例如，32,000 字符的人物卡即使排在首位，也无法进入 30,000 字符的上下文。卡片粒度不同会影响实际注入量，不能仅凭这组分数判断抽取质量。逐题检查 `context_chars` 和 `skipped_context_uris_by_char_limit`。若需扩大候选池，两组同步将 `--single-search-context-limit` 调至 100 或 200，保持重排和字符预算不变，单列结果。扩大候选池不能使超长卡片直接进入上下文。
 
 | 项目 | A：基线 | B：优化组 |
 | --- | --- | --- |
-| 代码及补丁 | 相同的 v0.5.0 + PR #23 补丁 | 相同 |
+| 代码及补丁 | 相同的 v0.5.0 + 记忆抽取补丁 | 相同 |
 | `deterministic_extract_enabled` | `false` | `true` |
 | `extraction_enabled` | `true` | `true` |
 | `evidence_graph_write_enabled` | `false` | `false` |
@@ -420,9 +434,10 @@ PY
 
 ### 验证检索融合与保留测试产物
 
-现有 `run_eval.py` 没有 `find_evidence` 或 coverage 切换参数。上面的 A/B 流程检验抽取优化，不代表已评测检索融合。若评估整体特性，另建独立对照：A 使用 ReAct + `find`，B 使用确定性抽取 + [“开启 coverage 证据融合”](#开启-coverage-证据融合)的 `find_evidence`，B 在导入前开启图构建；由外置 QA runner 将返回的 `evidence` / `facts` 组装到回答提示。两组固定题目、回答模型、提示结构、字符预算及判分规则，显式记录 rerank 是否一致。
+现有 `run_eval.py` 没有 `find_evidence` 或 coverage 切换参数。使用外置 QA runner，按[开启 coverage 证据融合](#开启-coverage-证据融合)将返回的 `evidence` / `facts` 组装到回答提示。固定题目、回答模型、提示结构、字符预算及判分规则，记录实际注入字符数及重排设置。
 
-整体对照可固定 `top_k=50`、`candidate_limit=50`、补查询最多 2 次及全部 `use_*` 开关开启。`find` 的 limit 以记忆卡计，`find_evidence` 的 top_k 以原文消息计，不能只因数值相同就认为上下文等价。报告需说明这类结果同时包含抽取与检索变化，不能单独归因于抽取。
+- **同检索对照**：A 使用 ReAct，B 使用确定性抽取。两组都在导入前开启图构建，使用相同的 `find_evidence` 参数，例如 `strategy=coverage`、`top_k=50`、`candidate_limit=50`、最多 2 次补查询及全部 `use_*` 开关。分别报告两组结果，与前面的 `find` 对照分开统计。
+- **可选的整体方案对照**：A 使用 ReAct + `find`，B 使用确定性抽取 + `find_evidence`。后者在导入前开启图构建。这组结果同时包含抽取与检索变化。`find` 按记忆卡计数，`find_evidence` 按原文消息计数，相同的条数不代表相同的上下文长度。
 
 按设计文档建议至少执行 3 轮成对测试，每轮新建目录与空存储，交替 A/B 顺序。合并指标按总 Token / 总正确题数计算，不选择最佳一轮。功能用例在独立空间执行，不混入 LoCoMo 用量。
 
