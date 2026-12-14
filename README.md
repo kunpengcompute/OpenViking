@@ -21,23 +21,24 @@
 OpenViking/
 ├── README.md                                    # 项目与资料入口
 ├── LICENSE                                      # 文档许可证（AGPLv3）
-├── docs/zh/
+├── docs/
 │   ├── LICENSE                                  # 文档许可证（CC-BY 4.0）
-│   ├── OpenViking_V0.4.1/
-│   │   ├── deepagents_context_management.md     # DeepAgents接入与特性说明
-│   │   ├── deployment_guide.md                  # OV服务部署
-│   │   ├── quick_start.md                       # DeepAgents接入与运行
-│   │   └── release_notes.md                     # 版本配套、更新与使用限制
-│   ├── OpenViking_V0.5.0/             
-│   │   ├── cachefs                    
-│   │   │   ├── best_practices.md                # OpenViking文件系统缓存最佳实践
-│   │   │   └── feature_introduction.md          # RAGFS缓存特性说明
-│   │   └── extraction                   
-│   │       ├── best_practices.md                # OpenViking记忆抽取优化最佳实践
-│   │       └── feature_introduction.md          # 确定性记忆抽取与证据融合检索特性说明
-│   └── OpenViking_V0.5.0_POC/             
-│       ├── best_practices.md                    # OpenViking v0.5.0鲲鹏950 POC评测最佳实践       
-│       └── feature_introduction.md              # 鲲鹏950记忆读写路径优化（POC）特性说明
+│   └── zh/
+│       ├── OpenViking_V0.4.1/
+│       │   ├── deepagents_context_management.md     # DeepAgents接入与特性说明
+│       │   ├── deployment_guide.md                  # OV服务部署
+│       │   ├── quick_start.md                       # DeepAgents接入与运行
+│       │   └── release_notes.md                     # 版本配套、更新与使用限制
+│       ├── OpenViking_V0.5.0/             
+│       │   ├── cachefs                    
+│       │   │   ├── best_practices.md                # OpenViking文件系统缓存最佳实践
+│       │   │   └── feature_introduction.md          # RAGFS缓存特性说明
+│       │   └── extraction                   
+│       │       ├── best_practices.md                # OpenViking记忆抽取优化最佳实践
+│       │       └── feature_introduction.md          # 确定性记忆抽取与证据融合检索特性说明
+│       └── OpenViking_V0.5.0_POC/             
+│           ├── best_practices.md                    # OpenViking v0.5.0鲲鹏950 POC评测最佳实践       
+│           └── feature_introduction.md              # 鲲鹏950记忆读写路径优化（POC）特性说明
 └── patches/
     ├── OpenViking_V0.4.1/                       # 版本补丁、清单与管理工具
     ├── OpenViking_V0.5.0/                       # CacheFS查询缓存以及记忆抽取补丁
