@@ -32,7 +32,7 @@
 sudo dnf install -y python3 python3-devel python3-pip git cmake make gcc gcc-c++
 ```
 
-[记忆抽取补丁](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch) 以 [PR #23](https://gitcode.com/boostkit/OpenViking/pull/23) 为基础，包含中文事实抽取修复、LoCoMo 时间戳与检索结果兼容处理、[OpenClaw 原文证据工具](https://gitcode.com/boostkit/OpenViking/pull/58)、[原文向量补偿修复](https://gitcode.com/boostkit/OpenViking/pull/59)及相关测试和文档。补丁不包含 CacheFS、QueueFS 或 PathLock 实现修改。
+[记忆抽取补丁](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch) 以 [PR #23](https://gitcode.com/boostkit/OpenViking/pull/23) 为基础，包含中文事实抽取修复、LoCoMo 时间戳与检索结果兼容处理、[OpenClaw 原文证据工具及服务端开关](https://gitcode.com/boostkit/OpenViking/pull/54)、[工具参数兼容与返回内容精简](https://gitcode.com/boostkit/OpenViking/pull/58)、[原文向量补偿修复](https://gitcode.com/boostkit/OpenViking/pull/59)及相关测试和文档。补丁不包含 CacheFS、QueueFS 或 PathLock 实现修改。
 
 目标为官方 `v0.5.0` 标签，commit 为 `20f9c11362ad16193b0daa4a414e1095061af427`。补丁共涉及 **70 个文件（37 个修改、33 个新增）**。将补丁保存在待安装源码目录之外，在干净的官方基线上执行以下命令。已经包含 PR #23 的代码不能再次应用同一补丁。
 

@@ -10,7 +10,11 @@ Follow-up-PR: https://gitcode.com/boostkit/OpenViking/pull/42
 Follow-up-Base: 500e03541e90593c7a1f38669e16b07d87425bc0
 Follow-up-Head: badb12bfe67733c97c5dccce392ce9285f6f39b3
 Prerequisite-PR: https://gitcode.com/boostkit/OpenViking/pull/45 (embedding repair test only)
-Prerequisite-PR: https://gitcode.com/boostkit/OpenViking/pull/54 (OpenClaw plugin and health flag)
+Follow-up-PR: https://gitcode.com/boostkit/OpenViking/pull/54
+Follow-up-Base: 17db4b6b4f65447610685c420ba386a5d606e2a7
+Follow-up-Head: 0ed459f6db5d625be5114452882242517c24b1a2
+Follow-up-Scope: OpenClaw evidence tool, /health extraction flag, tests and docs.
+                 The upstream tag lacks the CI-only .pre-commit-config.yaml.
 Follow-up-PR: https://gitcode.com/boostkit/OpenViking/pull/58
 Follow-up-Base: 0ed459f6db5d625be5114452882242517c24b1a2
 Follow-up-Head: 121fe12e0c0d866764abb07413e2b979cfad305e
