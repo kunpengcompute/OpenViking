@@ -32,9 +32,9 @@
 sudo dnf install -y python3 python3-devel python3-pip git cmake make gcc gcc-c++
 ```
 
-[记忆抽取补丁](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch) 以 [PR #23](https://gitcode.com/boostkit/OpenViking/pull/23) 为基础，包含中文事实抽取修复、LoCoMo 时间戳与检索结果兼容处理、[OpenClaw 原文证据工具及服务端开关](https://gitcode.com/boostkit/OpenViking/pull/54)、[工具参数兼容与返回内容精简](https://gitcode.com/boostkit/OpenViking/pull/58)、[原文向量补偿修复](https://gitcode.com/boostkit/OpenViking/pull/59)及相关测试和文档。补丁不包含 CacheFS、QueueFS 或 PathLock 实现修改。
+[记忆抽取补丁](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch) 以 [PR #23](https://gitcode.com/boostkit/OpenViking/pull/23) 为基础，包含中文事实抽取修复、LoCoMo 会话连续性调整、[OpenClaw 原文证据工具及服务端开关](https://gitcode.com/boostkit/OpenViking/pull/54)、[工具参数兼容与返回内容精简](https://gitcode.com/boostkit/OpenViking/pull/58)、[原文向量补偿修复](https://gitcode.com/boostkit/OpenViking/pull/59)及相关测试和文档。补丁对应 `dev_0.5.0` 从 `9ce5384` 到 `99c5194` 的变更，排除 CI 使用的 `.pre-commit-config.yaml` 和 `uv.lock` 调整。CacheFS 补丁独立交付。
 
-目标为官方 `v0.5.0` 标签，commit 为 `20f9c11362ad16193b0daa4a414e1095061af427`。补丁共涉及 **70 个文件（37 个修改、33 个新增）**。将补丁保存在待安装源码目录之外，在干净的官方基线上执行以下命令。已经包含 PR #23 的代码不能再次应用同一补丁。
+目标为官方 `v0.5.0` 标签，commit 为 `20f9c11362ad16193b0daa4a414e1095061af427`。补丁共涉及 **81 个文件（36 个修改、45 个新增）**。将补丁保存在待安装源码目录之外，在干净的官方基线上执行以下命令。已经包含 PR #23 的代码不能再次应用同一补丁。
 
 ```bash
 export BENCH_ROOT="$HOME/ov-extraction-bench"
@@ -51,7 +51,7 @@ git -C "$OV_REPO" diff --check
 git -C "$OV_REPO" status --porcelain --untracked-files=all
 ```
 
-确认 HEAD 与上述基线一致，且所有检查成功后再安装。应用后、安装前按 `git status` 输出逐文件核对，第二列的 `M` 表示工作区有未暂存的修改，`??` 表示新增。仅运行 `git diff --stat` 会漏掉未跟踪的新文件。该文件是合并后的差异补丁，使用 `git apply`；不需要逐个 cherry-pick PR 提交。保存基线 commit 和补丁 SHA-256。
+确认 HEAD 与上述基线一致，且所有检查成功后再安装。应用后、安装前按 `git status` 输出逐文件核对，第二列的 `M` 表示工作区有未暂存的修改，`??` 表示新增。仅运行 `git diff --stat` 会漏掉未跟踪的新文件。补丁内的 `docs/zh/guides/deterministic-memory.md` 与开发分支一致，其中“最多尝试4次”的描述已过时。实际包含首次调用最多尝试 6 次，中文分词依赖见下节。保存基线 commit 和补丁 SHA-256。
 
 ### 安装依赖和 NLP 模型
 
@@ -244,7 +244,7 @@ jq '.result | {n_evidence,evidence,facts,diagnostics}' "$CASE_OUT/evidence.json"
 | 导入时间参数与 SDK 不兼容：未适配的 `import_to_ov.py` 直接调用 `add_message(..., created_at=...)` | SDK 不接受该关键字参数，导入报 `TypeError`，无法保留数据集中的消息时间 | 改为 `options={"created_at": msg_created_at}`，无时间时传 `None`；不要通过丢弃时间参数绕过错误，否则相对日期解析和时序检索会受影响 |
 | QA 检索结果解析与 SDK 不兼容：`find` 返回字典，但未适配的 `run_eval.py` 只按对象属性读取结果及条目 | 服务端有召回，QA 却跳过记忆，形成空上下文回答，正确率不能用于评价检索效果 | 同时适配外层 `memories`、`resources`、`skills` 字典字段和内层条目的字典字段；正式运行前核对召回 URI 与实际回答上下文 |
 
-[“从 v0.5.0 基线应用补丁”](#从-v050-基线应用补丁)的交付补丁已包含两处 benchmark SDK 兼容性修复，应用完整补丁后无需再次手工修改脚本。鉴权字段按本文示例配置即可，无需修改服务端鉴权逻辑。若此前已产生导入失败或未解析召回结果的 QA 产物，应在修复并核验后重新执行受影响步骤，不将其混入正式统计。
+**运行 LoCoMo 前请核对 SDK 接口。** 补丁保留开发分支的评测脚本，未包含上表两处 SDK 兼容性修复。使用 `openviking-sdk==0.1.9` 时，应先在两组共用的评测脚本中按上表适配消息时间参数和字典返回值，记录脚本差异。若此前已产生导入失败或未解析召回结果的 QA 产物，应在修复并核验后重新执行受影响步骤，不将其混入正式统计。
 
 ## 如何做性能测试
 
