@@ -19,9 +19,9 @@
 | 内存 | 最近15分钟的平均用量达到容器内存上限的80%（起配约1.6 GiB），或容器因内存不足被终止 | 由2 GiB增至4 GiB |
 | 持久化存储 | `/data` 所在存储的用量达到分配容量的70%（起配约 14 GiB） | 由20 GiB增至40 GiB本地SSD空间 |
 
-构建镜像需要 BuildKit 和 Buildx 插件，建议使用 Docker Engine 23.0 及以上版本。已有 Docker 环境请执行 `docker version` 核对客户端和服务端版本，避免重复安装容器引擎。
+构建镜像需要BuildKit和Buildx插件，建议使用Docker Engine 23.0及以上版本。已有Docker环境请执行 `docker version` 核对客户端和服务端版本，避免重复安装容器引擎。
 
-在 openEuler 24.03 LTS SP3（aarch64）上首次安装 Docker 时，使用 `moby` 包安装客户端和服务端。若找不到该包，请检查是否已启用 `everything` 和 `update` 软件仓库。
+在openEuler 24.03 LTS SP3（aarch64）上首次安装Docker时，使用 `moby` 包安装客户端和服务端。若找不到该包，请检查是否已启用 `everything` 和 `update` 软件仓库。
 
 ```bash
 dnf info moby.aarch64
@@ -50,9 +50,9 @@ docker run --rm openeuler/openeuler:24.03-lts-sp3 uname -m
 
 确认结果：
 
-1. `systemctl` 输出 `active`，表示 Docker 服务运行正常。
-2. `id -nG` 输出包含 `docker`，表示当前登录会话已加载 Docker 用户组。
-3. `docker info` 输出服务端版本、`Arch=aarch64`（或 `arm64`）及 `OS=linux`，表示当前用户可以访问 Docker 服务。
+1. `systemctl` 输出 `active`，表示Docker服务运行正常。
+2. `id -nG` 输出包含 `docker`，表示当前登录会话已加载Docker用户组。
+3. `docker info` 输出服务端版本、`Arch=aarch64`（或 `arm64`）及 `OS=linux`，表示当前用户可以访问Docker服务。
 4. `docker buildx version` 输出插件版本号。
 5. 容器命令输出 `aarch64` 且正常退出，表示基础镜像可获取、容器可正常运行。首次执行时会拉取该镜像。
 
@@ -107,7 +107,7 @@ cd ../openviking-source
 DOCKER_BUILDKIT=1 docker build -f Dockerfile.ov -t openviking-context:0.4.1 .
 ```
 
-`Dockerfile.ov` 中的 `.[deepagents]` 表示安装当前目录的 OpenViking 源码，以及 `pyproject.toml` 中 `deepagents` 可选依赖组声明的第三方包。`langchain-openai` 和 `python-dotenv` 分别用于Quick Start的模型调用和环境文件加载。镜像因此包含OV服务、HTTP SDK及完整的DeepAgents接入运行依赖；构建阶段同时检查RAGFS与VectorDB原生扩展。
+`Dockerfile.ov` 中的 `.[deepagents]` 表示安装当前目录的OpenViking源码，以及 `pyproject.toml` 中 `deepagents` 可选依赖组声明的第三方包。`langchain-openai` 和 `python-dotenv` 分别用于Quick Start的模型调用和环境文件加载。镜像因此包含OV服务、HTTP SDK及完整的DeepAgents接入运行依赖；构建阶段同时检查RAGFS与VectorDB原生扩展。
 
 ## 配置模型、认证和持久化
 
@@ -225,7 +225,7 @@ docker logs --tail 100 openviking-context
 
 | 术语 | 说明 |
 |---|---|
-| AGFS | Aggregated File System，OpenViking 读写会话、记忆和工具原文所用的文件系统接口。本文通过 `storage.agfs.backend` 选择本地存储。 |
+| AGFS | Aggregated File System，OpenViking读写会话、记忆和工具原文所用的文件系统接口。本文通过 `storage.agfs.backend` 选择本地存储。 |
 | RAGFS | AGFS 的Rust实现，作为原生扩展随OV镜像安装。 |
 | VectorDB | OpenViking的向量数据库，保存向量并建立索引，支持按相似度检索记忆。本文通过 `storage.vectordb.backend` 启用容器内的本地引擎。 |
 | Embedding | 内容的向量表示。Embedding服务将文本等内容编码成向量，配置的向量维度须与模型输出一致。 |

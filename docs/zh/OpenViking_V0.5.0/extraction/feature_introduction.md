@@ -8,7 +8,7 @@
 
 ## 快速开始
 
-按[最佳实践](best_practices.md#安装依赖和-nlp-模型)在 Python 3.11 独立环境中安装依赖。中文大、小模型均需安装与 NumPy 兼容的 `spacy-pkuseg`。以下示例使用大模型：
+按[最佳实践](best_practices.md#安装依赖和nlp模型)在Python 3.11独立环境中安装依赖。中文大、小模型均需安装与NumPy兼容的 `spacy-pkuseg`。以下示例使用大模型：
 
 ```bash
 python -m pip install '.[deterministic]' 'spacy==3.8.18' 'spacy-pkuseg==1.0.2' 'numpy==1.26.4'
@@ -17,7 +17,7 @@ python -m spacy download zh_core_web_lg
 python -c 'import spacy; spacy.load("en_core_web_lg"); spacy.load("zh_core_web_lg")'
 ```
 
-**已有配置请跳过 `openviking-server init`**，该命令可能重写 `ov.conf`，覆盖自定义 embedding 地址和请求参数。仅在首次部署且无配置时运行该命令，默认生成 `~/.openviking/ov.conf`。
+**已有配置请跳过 `openviking-server init`**，该命令可能重写 `ov.conf`，覆盖自定义embedding地址和请求参数。仅在首次部署且无配置时运行该命令，默认生成 `~/.openviking/ov.conf`。
 
 先备份配置，再在实际启动服务使用的 `ov.conf` 的 `memory` 中合并以下设置，保留已有存储、模型和鉴权配置。若使用自定义位置，修改并通过 `--config` 指定同一文件：
 
@@ -66,9 +66,9 @@ jq '.result | {status, result}' task.json
 
 ## 证据融合检索
 
-OpenClaw 插件在服务端启用确定性抽取时可使用 `ov_find_evidence`。工具接受 `query` 或 `question`，同时提供时优先使用 `query`。`limit` 默认为 50，范围为 1–50。成功时从 `content` 读取原文和事实，调用方无需再读取 `details`。
+OpenClaw插件在服务端启用确定性抽取时可使用 `ov_find_evidence`。工具接受 `query` 或 `question`，同时提供时优先使用 `query`。`limit` 默认为50，范围为1–50。成功时从 `content` 读取原文和事实，调用方无需再读取 `details`。
 
-新接口 `POST /api/v1/search/find_evidence` 返回已归档原文及来源核验后的事实。下例使用 coverage，并开启所有辅助通道；认证信息和用户需与写入时一致。
+新接口 `POST /api/v1/search/find_evidence` 返回已归档原文及来源核验后的事实。下例使用coverage，并开启所有辅助通道；认证信息和用户需与写入时一致。
 
 ```bash
 export OV_API_KEY='<当前用户的服务凭据>'
@@ -90,7 +90,7 @@ curl -fsS -X POST http://127.0.0.1:1933/api/v1/search/find_evidence \
   }'
 ```
 
-`target_uri` 默认为当前用户根目录；显式设置时也必须为有权限的 `viking://user/{user_id}` 根 URI。调用方使用 `evidence` 和 `facts` 构建回答提示，接口本身不生成答案。开关开启不代表所有问题都会命中对应通道，实际贡献、截断和降级情况见 `diagnostics`。
+`target_uri` 默认为当前用户根目录；显式设置时也必须为有权限的 `viking://user/{user_id}` 根URI。调用方使用 `evidence` 和 `facts` 构建回答提示，接口本身不生成答案。开关开启不代表所有问题都会命中对应通道，实际贡献、截断和降级情况见 `diagnostics`。
 
 ## 配置项
 
@@ -125,9 +125,9 @@ find_evidence coverage
 ## 来源生命周期与可靠性
 
 - **删除会话**：沿用 `DELETE /api/v1/sessions/{session_id}`，撤销原文索引、图成员及受影响记忆支持，保留共享卡片的其他来源；清理失败可重试。
-- **修正消息**：使用 `PUT /api/v1/sessions/{session_id}/messages/{message_id}`，请求体为 `{"content":"修正后的内容"}`。已归档消息更新原文并重新抽取；未归档消息在后续提交时抽取。仅支持单个文本 part，任务运行中可能冲突。
-- **向量补偿**：原文向量暂时失败时持久化 pending 状态，后台退避补偿，包括首次调用最多 6 次。达到上限或遇到永久错误后标记为 `failed`，不再自动补偿。写回前复核来源，避免覆盖已删除或修正的数据。
-- **诊断**：`diagnostics.embeddings` 显示向量覆盖率及缺失、pending、failed 数；权限、存储和解析错误不会伪装为“未命中”。
+- **修正消息**：使用 `PUT /api/v1/sessions/{session_id}/messages/{message_id}`，请求体为 `{"content":"修正后的内容"}`。已归档消息更新原文并重新抽取；未归档消息在后续提交时抽取。仅支持单个文本part，任务运行中可能冲突。
+- **向量补偿**：原文向量暂时失败时持久化pending状态，后台退避补偿，包括首次调用最多6次。达到上限或遇到永久错误后标记为 `failed`，不再自动补偿。写回前复核来源，避免覆盖已删除或修正的数据。
+- **诊断**：`diagnostics.embeddings` 显示向量覆盖率及缺失、pending、failed数；权限、存储和解析错误不会伪装为“未命中”。
 
 ## 使用边界
 

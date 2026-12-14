@@ -1,12 +1,12 @@
 # OpenViking记忆抽取优化最佳实践
 
-这份最佳实践介绍如何从OpenViking **v0.5.0官方基线**应用记忆抽取优化补丁，启用确定性抽取、原文证据融合检索及来源生命周期管理，并通过LoCoMo对照测试检查问答正确率和Token消耗。
+这份最佳实践介绍如何从OpenViking **v0.5.0 官方基线**应用记忆抽取优化补丁，启用确定性抽取、原文证据融合检索及来源生命周期管理，并通过LoCoMo对照测试检查问答正确率和Token消耗。
 
 ## 特性简介
 
 原有ReAct抽取通过LLM从会话中生成记忆候选。确定性抽取使用语言分析和规则生成facts、entities、events候选，再交给共享记忆更新器写入，减少候选生成阶段的模型调用。
 
-- **确定性候选生成**：纯文本候选阶段不调用LLM，保留数量、时间范围、人物归属和原文来源；可通过配置切回ReAct。
+- **确定性候选生成**：纯文本候选阶段不调用LLM，保留数量、时间范围、人物归属和原文来源；可通过配置切回 ReAct。
 - **原文证据融合**：新增 `find_evidence`，在 `coverage` 模式中融合词法、语义、记忆、事件及可选图和时间通道，核验来源并按预算返回证据。
 - **来源生命周期**：删除会话时撤销对应支持记录；修正已归档消息时更新原文、清理旧支持并重新抽取，共享记忆保留其他来源。
 - **向量失败补偿**：原文向量生成暂时失败时，持久化补偿状态并有限重试；删除或修正后的来源不会被旧补偿结果覆盖。
@@ -15,7 +15,7 @@
 
 ## 部署示例
 
-可以先使用单机部署：OpenViking通过本地文件系统保存会话、记忆和原文索引，使用已有LLM与embedding服务。
+可以先使用单机部署：OpenViking通过本地文件系统保存会话、记忆和原文索引，使用已有LLM与 embedding服务。
 
 ```text
 写入消息 -> commit -> 原文归档及evidence索引
@@ -26,11 +26,15 @@
 
 ### 从v0.5.0基线应用补丁
 
-准备Python 3.11+、Git、Rust/Cargo（至少1.91.1）、CMake和C/C++构建工具。补丁位于本交付仓库的 [patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch)，对应 [PR #23](https://gitcode.com/boostkit/OpenViking/pull/23)，源提交为 `d76f7c580ddf92a3b1b2f88219a46192b8e07c50`。
+准备Python 3.11及配套开发头文件和库、Git、Rust/Cargo（至少1.91.1）、CMake、Make和C/C++编译器。在openEuler 24.03上使用系统Python 3.11时，可先执行以下命令。若使用自装Python，请安装与解释器版本匹配的开发包，否则CMake可能找不到 `Python.h` 和 `libpython`。
 
-补丁包含PR的最终实现、测试、可选NLP依赖、LoCoMo导入调整及特性文档，另补齐官方基线benchmark与SDK的两处兼容性修复，共53个文件：导入通过 `options.created_at` 保留消息时间，QA同时支持字典和对象形式的检索结果，避免已召回记忆被跳过。目标为官方 `v0.5.0` 标签，commit 为 `20f9c11362ad16193b0daa4a414e1095061af427`。补丁不包含CacheFS、QueueFS或PathLock实现修改。将补丁保存在待安装源码目录之外，再执行：
+```bash
+sudo dnf install -y python3 python3-devel python3-pip git cmake make gcc gcc-c++
+```
 
-已经包含 PR #23 的代码不能再次应用同一补丁；请在下述干净的官方基线上应用。
+[记忆抽取补丁](../../../../patches/OpenViking_V0.5.0/deterministic-memory-extraction.patch) 以 [PR #23](https://gitcode.com/boostkit/OpenViking/pull/23) 为基础，包含中文事实抽取修复、LoCoMo会话连续性调整、[OpenClaw 原文证据工具及服务端开关](https://gitcode.com/boostkit/OpenViking/pull/54)、[工具参数兼容与返回内容精简](https://gitcode.com/boostkit/OpenViking/pull/58)、[原文向量补偿修复](https://gitcode.com/boostkit/OpenViking/pull/59)及相关测试和文档。补丁对应 `dev_0.5.0` 从 `9ce5384` 到 `99c5194` 的变更，排除CI使用的 `.pre-commit-config.yaml` 和 `uv.lock` 调整。CacheFS补丁独立交付。
+
+目标为官方 `v0.5.0` 标签，commit为 `20f9c11362ad16193b0daa4a414e1095061af427`。补丁共涉及 **81 个文件（36 个修改、45 个新增）**。将补丁保存在待安装源码目录之外，在干净的官方基线上执行以下命令。已经包含PR #23的代码不能再次应用同一补丁。
 
 ```bash
 export BENCH_ROOT="$HOME/ov-extraction-bench"
@@ -44,18 +48,20 @@ git -C "$OV_REPO" rev-parse HEAD
 git -C "$OV_REPO" apply --check "$EXTRACTION_PATCH"
 git -C "$OV_REPO" apply "$EXTRACTION_PATCH"
 git -C "$OV_REPO" diff --check
-git -C "$OV_REPO" diff --stat
+git -C "$OV_REPO" status --porcelain --untracked-files=all
 ```
 
-确认HEAD与上述基线一致，且所有检查成功后再安装。该文件是合并后的差异补丁，使用 `git apply`；不需要逐个cherry-pick PR提交。保存基线commit和补丁SHA-256。
+确认HEAD与上述基线一致，且所有检查成功后再安装。应用后、安装前按 `git status` 输出逐文件核对，第二列的 `M` 表示工作区有未暂存的修改，`??` 表示新增。仅运行 `git diff --stat` 会漏掉未跟踪的新文件。补丁内的 `docs/zh/guides/deterministic-memory.md` 与开发分支一致，其中“最多尝试4次”的描述已过时。实际包含首次调用最多尝试6次，中文分词依赖见下节。保存基线commit和补丁SHA-256。
 
 ### 安装依赖和NLP模型
+
+以下版本组合适用于Python 3.11。中文模型 `zh_core_web_lg` 和 `zh_core_web_sm` 都需要 `spacy-pkuseg`。在新虚拟环境中一起安装分词包和NumPy，避免混用不同二进制接口的版本。遇到 `spacy-pkuseg not installed` 或 `numpy.dtype size changed` 时，按下列版本重建独立环境并复查模型加载。
 
 ```bash
 python3 -m venv "$BENCH_ROOT/venv"
 source "$BENCH_ROOT/venv/bin/activate"
 python -m pip install -U pip
-OV_REQUIRE_RAGFS_BUILD=1 python -m pip install -v -e "${OV_REPO}[deterministic]" 'spacy==3.8.18'
+OV_REQUIRE_RAGFS_BUILD=1 python -m pip install -v -e "${OV_REPO}[deterministic]" 'spacy==3.8.18' 'spacy-pkuseg==1.0.2' 'numpy==1.26.4'
 
 python -m pip install \
   https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl \
@@ -63,10 +69,16 @@ python -m pip install \
 
 python -c 'import openviking; print(openviking.__file__)'
 python -c 'import spacy; print(spacy.__version__); print(spacy.load("en_core_web_lg").meta["version"]); print(spacy.load("zh_core_web_lg").meta["version"])'
-openviking-server init
+python -m pip check
 ```
 
 这里固定设计文档中的spaCy 3.8.18、英文/中文模型3.8.0。模型缺失时实现会告警并降级到规则，性能验收前应确认两种模型都能加载。源码安装需要构建官方基线的原生扩展；`OV_REQUIRE_RAGFS_BUILD=1` 要求构建成功，不要设置 `OV_SKIP_RAGFS_BUILD=1`。
+
+如果保留默认小模型配置，将上述下载地址和加载命令中的 `_lg` 全部换为 `_sm`，并同步调整下文的 `spacy_model_en` 和 `spacy_model_zh`。
+
+### 初始化配置
+
+**仅在首次部署且没有已有配置时执行 `openviking-server init`。** 该命令可能重写 `~/.openviking/ov.conf`，重置自定义embedding地址并删除请求参数。已有环境请跳过初始化，先备份实际使用的 `ov.conf`，再按下文合并配置，核对 `embedding.dense` 下的 `api_base`、`input`、`query_param` 和 `document_param`。
 
 ### 准备模型服务
 
@@ -76,7 +88,7 @@ openviking-server init
 
 ### 服务端配置
 
-在初始化生成的 `ov.conf` 中合并以下配置，保留所需的其他设置。`<...>` 必须替换为实际值；JSON不自动展开shell环境变量。`storage.workspace` 使用独立的绝对路径。示例采用仅本机访问的trusted测试服务。
+在服务实际使用的 `ov.conf` 中合并以下配置，保留所需的其他设置。`<...>` 必须替换为实际值；JSON 不自动展开shell环境变量。`storage.workspace` 使用独立的绝对路径。示例采用仅本机访问的trusted测试服务。
 
 ```json
 {
@@ -126,7 +138,7 @@ openviking-server init
 | `memory.evidence_graph_write_enabled` | 后续归档时建立实体和时间窗口图；默认关闭，不自动补建历史图 |
 | `agent_evolution.enabled` | 是否启用Agent Evolution；此示例关闭，避免混入其他处理路径 |
 
-未显式设置 `deterministic_extract_enabled` 时，读取 `OV_DETERMINISTIC_EXTRACT`，仅字符串 `0` 关闭，默认启用。对照测试应始终显式填写开关。确定性抽取出错不会自动切到ReAct。模型配置、NLP模型或开关改变后重启服务；切换抽取模式不会自动重建已有记忆。
+未显式设置 `deterministic_extract_enabled` 时，读取 `OV_DETERMINISTIC_EXTRACT`，仅字符串 `0` 关闭，默认启用。对照测试应始终显式填写开关。确定性抽取出错不会自动切到ReAct。模型配置、NLP 模型或开关改变后重启服务；切换抽取模式不会自动重建已有记忆。
 
 将配置保存为 `$BENCH_ROOT/ov.conf`，限制文件访问权限，然后启动：
 
@@ -207,7 +219,7 @@ jq '.result | {n_evidence,evidence,facts,diagnostics}' "$CASE_OUT/evidence.json"
 
 | 参数 | 作用与边界 |
 | --- | --- |
-| `target_uri` | 默认当前用户根 URI；本例为 `viking://user/$TEST_USER`。显式指定时只接受有访问权限的 `viking://user/{user_id}` 根URI，不能改成记忆子目录或无权访问的其他用户 |
+| `target_uri` | 默认当前用户根URI；本例为 `viking://user/$TEST_USER`。显式指定时只接受有访问权限的 `viking://user/{user_id}` 根URI，不能改成记忆子目录或无权访问的其他用户 |
 | `strategy` | 默认 `legacy`；使用辅助记忆、事件、图或时间通道时必须设为 `coverage` |
 | `top_k` / `candidate_limit` | 最终原文条数预算 / 候选上限，均为1–50；数量相同不代表两种接口返回相同内容量 |
 | `max_supplementary_queries` | 规则补查询次数，0–3，默认2；补查询不调用LLM |
@@ -218,7 +230,7 @@ jq '.result | {n_evidence,evidence,facts,diagnostics}' "$CASE_OUT/evidence.json"
 
 检查证据包含输入原文、来源与用户一致，事实中的事件日期为2023-05-07，返回原文数不超过 `top_k`。开关开启不代表每个问题都有相应通道贡献，应同时核对 `diagnostics`。接口返回证据及事实，调用方负责构建提示并请求回答模型，不会由接口直接生成答案。
 
-原文索引位于 `viking://user/{user_id}/.index/evidence.json`。`diagnostics.embeddings` 提供总数、就绪数、缺失数、覆盖率及pending/failed数。暂时向量错误后台每30秒扫描并退避补偿，包括首次调用最多尝试4次；永久输入、认证或额度错误保留失败状态。历史缺失向量没有补偿状态时不会自动回填。
+原文索引位于 `viking://user/{user_id}/.index/evidence.json`。`diagnostics.embeddings` 提供总数、就绪数、缺失数、覆盖率及 pending/failed 数。连接故障、超时或临时熔断时，原文向量进入 `pending`。后台每30秒扫描，按30、60、120、240、300秒退避，含首次调用最多尝试6次。服务重启后继续处理 `pending`。达到上限或遇到永久输入、认证或额度错误时标记为 `failed`，已有 `failed` 记录不会自动恢复。历史缺失向量没有补偿状态时不会自动回填。
 
 删除会话沿用 `DELETE /api/v1/sessions/{session_id}`；修正单个纯文本消息使用 `PUT /api/v1/sessions/{session_id}/messages/{message_id}`，请求体为 `{"content":"修正后的内容"}`。清理失败时按响应重试同一请求，不把部分完成当作成功；会话正在提交时，修正可能返回冲突。
 
@@ -228,27 +240,29 @@ jq '.result | {n_evidence,evidence,facts,diagnostics}' "$CASE_OUT/evidence.json"
 
 | 问题与触发条件 | 表现 | 处理方式 |
 | --- | --- | --- |
-| 客户端鉴权字段混用：服务端配置了 `server.root_api_key`，但 `ovcli.conf` 仅填写 `root_api_key`，且未通过客户端参数或 `OPENVIKING_API_KEY` 提供密钥 | Python SDK不将客户端配置中的 `root_api_key` 作为请求密钥，业务请求返回鉴权失败；`/ready` 成功不能证明业务请求鉴权正常 | 按[“准备两组配置”](#准备两组配置)生成配置，将密钥写入客户端的 `api_key`；本机trusted示例中，其值与服务端 `server.root_api_key` 一致。HTTP请求通过 `X-API-Key` 传入 |
+| 客户端鉴权字段混用：服务端配置了 `server.root_api_key`，但 `ovcli.conf` 仅填写 `root_api_key`，且未通过客户端参数或 `OPENVIKING_API_KEY` 提供密钥 | Python SDK不将客户端配置中的 `root_api_key` 作为请求密钥，业务请求返回鉴权失败；`/ready` 成功不能证明业务请求鉴权正常 | 按[“准备两组配置”](#准备两组配置)生成配置，将密钥写入客户端的 `api_key`；本机 trusted 示例中，其值与服务端 `server.root_api_key` 一致。HTTP请求通过 `X-API-Key` 传入 |
 | 导入时间参数与SDK不兼容：未适配的 `import_to_ov.py` 直接调用 `add_message(..., created_at=...)` | SDK不接受该关键字参数，导入报 `TypeError`，无法保留数据集中的消息时间 | 改为 `options={"created_at": msg_created_at}`，无时间时传 `None`；不要通过丢弃时间参数绕过错误，否则相对日期解析和时序检索会受影响 |
 | QA检索结果解析与SDK不兼容：`find` 返回字典，但未适配的 `run_eval.py` 只按对象属性读取结果及条目 | 服务端有召回，QA却跳过记忆，形成空上下文回答，正确率不能用于评价检索效果 | 同时适配外层 `memories`、`resources`、`skills` 字典字段和内层条目的字典字段；正式运行前核对召回URI与实际回答上下文 |
 
-[“从v0.5.0基线应用补丁”](#从v050基线应用补丁)的交付补丁已包含两处benchmark SDK兼容性修复，应用完整补丁后无需再次手工修改脚本。鉴权字段按本文示例配置即可，无需修改服务端鉴权逻辑。若此前已产生导入失败或未解析召回结果的QA产物，应在修复并核验后重新执行受影响步骤，不将其混入正式统计。
+**运行 LoCoMo 前请核对 SDK 接口。** 补丁保留开发分支的评测脚本，未包含上表两处SDK兼容性修复。使用 `openviking-sdk==0.1.9` 时，应先在两组共用的评测脚本中按上表适配消息时间参数和字典返回值，记录脚本差异。若此前已产生导入失败或未解析召回结果的QA产物，应在修复并核验后重新执行受影响步骤，不将其混入正式统计。
 
 ## 如何做性能测试
 
 ### 确定对照口径和数据范围
 
-设计文档的主流程只切换抽取方式，两组都使用 `find` 检索。这样观察到的是候选抽取变化及其生成记忆对问答的影响。
+性能验收建议同时报告两组配对实验。下表固定 `find` 检索，只切换抽取方式，衡量生成的记忆卡在当前检索预算下的问答表现。另按[验证检索融合与保留测试产物](#验证检索融合与保留测试产物)让两组都使用 `find_evidence`，对照原文检索下的结果。
+
+`find(limit=50)` 最多召回50张记忆卡。答题脚本在重排后按整卡累加字符，超出剩余预算就跳过该卡并继续检查下一张。例如，32,000字符的人物卡即使排在首位，也无法进入30,000字符的上下文。卡片粒度不同会影响实际注入量，不能仅凭这组分数判断抽取质量。逐题检查 `context_chars` 和 `skipped_context_uris_by_char_limit`。若需扩大候选池，两组同步将 `--single-search-context-limit` 调至100或200，保持重排和字符预算不变，单列结果。扩大候选池不能使超长卡片直接进入上下文。
 
 | 项目 | A：基线 | B：优化组 |
 | --- | --- | --- |
-| 代码及补丁 | 相同的 v0.5.0 + PR #23 补丁 | 相同 |
+| 代码及补丁 | 相同的 v0.5.0 + 记忆抽取补丁 | 相同 |
 | `deterministic_extract_enabled` | `false` | `true` |
 | `extraction_enabled` | `true` | `true` |
 | `evidence_graph_write_enabled` | `false` | `false` |
 | 检索 | `find`，limit=50 | 相同 |
-| rerank 保留数 / 上下文上限 | 10 / 30,000字符 | 相同 |
-| 导入 / QA 并发 | sample串行 / 4 | 相同 |
+| rerank保留数 / 上下文上限 | 10 / 30,000字符 | 相同 |
+| 导入 / QA并发 | sample串行 / 4 | 相同 |
 | 数据空间 | 独立空workspace、向量库和队列 | 另一套独立空空间 |
 | 模型及策略 | 相同LLM、embedding、rerank、提示、记忆策略、重试配置 | 相同 |
 
@@ -369,7 +383,7 @@ python "$OV_REPO/benchmark/locomo/openviking/run_eval.py" "$LOCOMO_DATA" \
 
 ### 汇总正确率和Token
 
-设每组固定题目数为N、正确题数为C、业务LLM总Token为T：
+设每组固定题目数为N、正确题数为C、业务LLM总Token 为T：
 
 | 指标 | 计算方式 |
 | --- | --- |
@@ -416,13 +430,14 @@ PY
 
 设计目标为每成功任务Token降低至少10%、成功率相对劣化小于10%，属于验收标准，不能预先认定已达到。正确题数或基线成功率为零时，不计算相应比值。报告总量和各category结果，不能只挑正确题统计Token。
 
-共享导入成本每组只计一次，答错及失败尝试中实际发生的用量仍计入T。Embedding、非生成式rerank、judge分别列示；缺少usage的调用标记未知，已观测总量只能作为下界。模型返回的total 已包含其计入的缓存输入或reasoning时，不再次相加。CSV外的调用用provider记录补齐，按调用ID去重，不把累计快照当单次用量。
+共享导入成本每组只计一次，答错及失败尝试中实际发生的用量仍计入T。Embedding、非生成式 rerank、judge分别列示；缺少usage的调用标记未知，已观测总量只能作为下界。模型返回的total已包含其计入的缓存输入或reasoning时，不再次相加。CSV外的调用用provider记录补齐，按调用ID去重，不把累计快照当单次用量。
 
 ### 验证检索融合与保留测试产物
 
-现有 `run_eval.py` 没有 `find_evidence` 或coverage切换参数。上面的A/B流程检验抽取优化，不代表已评测检索融合。若评估整体特性，另建独立对照：A使用ReAct + `find`，B使用确定性抽取 + [“开启coverage证据融合”](#开启coverage证据融合)的 `find_evidence`，B在导入前开启图构建；由外置QA runner将返回的 `evidence` / `facts` 组装到回答提示。两组固定题目、回答模型、提示结构、字符预算及判分规则，显式记录rerank是否一致。
+现有 `run_eval.py` 没有 `find_evidence` 或coverage切换参数。使用外置QA runner，按[开启 coverage证据融合](#开启coverage证据融合)将返回的 `evidence` / `facts` 组装到回答提示。固定题目、回答模型、提示结构、字符预算及判分规则，记录实际注入字符数及重排设置。
 
-整体对照可固定 `top_k=50`、`candidate_limit=50`、补查询最多2次及全部 `use_*` 开关开启。`find` 的limit以记忆卡计，`find_evidence` 的top_k以原文消息计，不能只因数值相同就认为上下文等价。报告需说明这类结果同时包含抽取与检索变化，不能单独归因于抽取。
+- **同检索对照**：A使用ReAct，B使用确定性抽取。两组都在导入前开启图构建，使用相同的 `find_evidence` 参数，例如 `strategy=coverage`、`top_k=50`、`candidate_limit=50`、最多2 次补查询及全部 `use_*` 开关。分别报告两组结果，与前面的 `find` 对照分开统计。
+- **可选的整体方案对照**：A使用ReAct + `find`，B使用确定性抽取 + `find_evidence`。后者在导入前开启图构建。这组结果同时包含抽取与检索变化。`find` 按记忆卡计数，`find_evidence` 按原文消息计数，相同的条数不代表相同的上下文长度。
 
 按设计文档建议至少执行3轮成对测试，每轮新建目录与空存储，交替A/B顺序。合并指标按总Token / 总正确题数计算，不选择最佳一轮。功能用例在独立空间执行，不混入LoCoMo用量。
 
