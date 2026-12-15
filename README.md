@@ -7,7 +7,7 @@
 | 版本 | 功能 | 使用资料 |
 |---|---|---|
 | OpenViking 0.4.1 | DeepAgents 上下文与长期记忆管理 | [特性说明](docs/zh/OpenViking_V0.4.1/deepagents_context_management.md)、[版本说明](docs/zh/OpenViking_V0.4.1/release_notes.md)、[部署指南](docs/zh/OpenViking_V0.4.1/deployment_guide.md)、[Quick Start](docs/zh/OpenViking_V0.4.1/quick_start.md) |
-| OpenViking 0.5.0 | CacheFS 查询缓存 | [特性介绍](docs/zh/OpenViking_V0.5.0/feature_introduction.md)、[使用说明](docs/zh/OpenViking_V0.5.0/best_practices.md) |
+| OpenViking 0.5.0 | CacheFS 查询缓存 | [特性介绍](docs/zh/OpenViking_V0.5.0/cachefs/feature_introduction.md)、[使用说明](docs/zh/OpenViking_V0.5.0/cachefs/best_practices.md) |
 
 ## 目录结构
 
